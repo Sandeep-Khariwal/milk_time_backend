@@ -1,5 +1,6 @@
 import { randomUUID } from "crypto";
 import DairySale from "../modals/dairySale.model";
+import { getISTDayBoundaries } from "../helper/helperFunctions";
 
 export class DairySaleService {
   // CREATE
@@ -39,20 +40,16 @@ export class DairySaleService {
     }
   }
 
-  // TODAY SALES
-  public async getTodaySales(firmId: string) {
+  // TODAY SALES (IST-aware)
+  public async getTodaySales(firmId: string, referenceDate: Date = new Date()) {
     try {
-      const start = new Date();
-      start.setHours(0, 0, 0, 0);
-
-      const end = new Date();
-      end.setHours(23, 59, 59, 999);
+      const { dayStartUtc, dayEndUtc } = getISTDayBoundaries(referenceDate);
 
       const sales = await DairySale.find({
         firm: firmId,
         date: {
-          $gte: start,
-          $lte: end,
+          $gte: dayStartUtc,
+          $lte: dayEndUtc,
         },
       }).sort({ createdAt: -1 });
 

@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
+import moment from "moment-timezone";
 import History from "../modals/history.modal";
-import { GetUserPaymentHistory } from "../controller/history.controller";
+import { IST_TIMEZONE } from "../helper/helperFunctions";
 
 export class HistoryService {
   public async createHistory(data: {
@@ -61,16 +62,14 @@ export class HistoryService {
 
   public async getUsersHistory(id: string) {
     try {
-      const startOfMonth = new Date();
-      startOfMonth.setDate(1);
-      startOfMonth.setHours(0, 0, 0, 0);
+      const startOfMonth = moment().tz(IST_TIMEZONE).startOf("month").toDate();
+      const endOfMonth = moment().tz(IST_TIMEZONE).endOf("day").toDate();
 
-      // End = now (optional, Mongo will handle it)
       const histories = await History.find({
         user: id,
         date: {
           $gte: startOfMonth,
-          $lte: new Date(),
+          $lte: endOfMonth,
         },
       })
         .populate({
@@ -108,16 +107,14 @@ export class HistoryService {
 
   public async getOneMonthHistory(id: string) {
     try {
-      const startOfMonth = new Date();
-      startOfMonth.setDate(1);
-      startOfMonth.setHours(0, 0, 0, 0);
+      const startOfMonth = moment().tz(IST_TIMEZONE).startOf("month").toDate();
+      const endOfMonth = moment().tz(IST_TIMEZONE).endOf("day").toDate();
 
-      // End = now (optional, Mongo will handle it)
       const histories:any = await History.find({
         firm: id,
         date: {
           $gte: startOfMonth,
-          $lte: new Date(),
+          $lte: endOfMonth,
         },
       }).populate({
         path: "user",

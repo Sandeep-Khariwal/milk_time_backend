@@ -5,6 +5,17 @@ import { generateAccessToken } from "../middleware/jwtToken";
 import bookkeepingModel from "../modals/bookkeeping.model";
 import Entry from "../modals/entries.modal";
 import History from "../modals/history.modal";
+import { isSuperAdminFirmId } from "../middleware/superAdmin";
+
+const stripPassword = (userDoc: any) => {
+  if (!userDoc) return userDoc;
+  const obj = typeof userDoc.toObject === "function" ? userDoc.toObject() : { ...userDoc };
+  delete obj.password;
+  if (obj.isActive === undefined) {
+    obj.isActive = true;
+  }
+  return obj;
+};
 
 export class UserService {
   public async createUser(data: {
@@ -39,7 +50,7 @@ export class UserService {
         phoneNumber: data.phoneNumber,
       });
       if (isUserPresent) {
-        return { status: 401, message: "User Already Exist!!" };
+        return { status: 409, message: "User already exists with this phone number." };
       }
       const user = new User();
       user._id = `USER-${randomUUID()}`;
@@ -71,7 +82,7 @@ export class UserService {
 
       const savedUser = await user.save();
 
-      return { status: 200, user: savedUser, message: "User Created!!" };
+      return { status: 200, user: stripPassword(savedUser), message: "User Created!!" };
     } catch (error: any) {
       console.log("error : ", error);
 
@@ -81,6 +92,10 @@ export class UserService {
 
   public async updatePassword(id: string, password: string) {
     try {
+      if (!password || typeof password !== "string" || password.trim().length === 0) {
+        return { status: 400, message: "A valid non-empty password is required." };
+      }
+
       const saltRounds = 10;
       const hashedPassword = await bcrypt.hash(password, saltRounds);
 
@@ -88,9 +103,57 @@ export class UserService {
         id,
         { $set: { password: hashedPassword } },
         { new: true },
-      );
+      ).select("-password");
 
-      return { status: 200, user, message: "Password Updated!!" };
+      if (!user) {
+        return { status: 404, message: "User not found!!" };
+      }
+
+      return { status: 200, user: stripPassword(user), message: "Password updated successfully." };
+    } catch (error: any) {
+      return { status: 500, message: error.message };
+    }
+  }
+
+  public async toggleUserActiveStatus(
+    id: string,
+    isActive: boolean,
+    adminFirmId: string,
+  ) {
+    try {
+      const existing = await User.findOne({ _id: id, isDeleted: false }).select([
+        "_id",
+        "firmId",
+        "name",
+        "isActive",
+        "userType",
+      ]);
+
+      if (!existing) {
+        return { status: 404, message: "User not found!!" };
+      }
+
+      if (String(existing.firmId) !== String(adminFirmId)) {
+        return {
+          status: 403,
+          message: "Forbidden: You cannot modify users from another firm.",
+        };
+      }
+
+      const updated = await User.findByIdAndUpdate(
+        id,
+        { $set: { isActive } },
+        { new: true },
+      ).select(["_id", "name", "isActive", "userType"]);
+
+      return {
+        status: 200,
+        isActive: updated?.isActive !== false,
+        user: updated,
+        message: isActive
+          ? `${existing.name} activated successfully.`
+          : `${existing.name} deactivated successfully.`,
+      };
     } catch (error: any) {
       return { status: 500, message: error.message };
     }
@@ -155,22 +218,28 @@ export class UserService {
     },
   ) {
     try {
-      let hashedPassword;
-      if (data.password) {
-        const saltRounds = 10;
-        hashedPassword = await bcrypt.hash(data.password, saltRounds);
-      }
-      const updateData = {
+      const updateData: any = {
         ...data,
         buffaloRate: data.buffaloRate,
         cowRate: data.cowRate,
-        password: hashedPassword,
       };
+      // Only update password if a non-empty string is explicitly supplied
+      if (typeof data.password === "string" && data.password.trim().length > 0) {
+        const saltRounds = 10;
+        updateData.password = await bcrypt.hash(data.password, saltRounds);
+      } else {
+        delete updateData.password;
+      }
+
       const savedUser = await User.findByIdAndUpdate(id, updateData, {
         new: true,
-      });
+      }).select("-password");
 
-      return { status: 200, user: savedUser, message: "User updated!!" };
+      if (!savedUser) {
+        return { status: 404, message: "User not found!!" };
+      }
+
+      return { status: 200, user: stripPassword(savedUser), message: "User updated!!" };
     } catch (error: any) {
       return { status: 500, message: error.message };
     }
@@ -187,18 +256,24 @@ export class UserService {
 
   public async getUserById(id: string) {
     try {
-      const user = await User.findOne({ _id: id, isDeleted: false }).populate([
-        {
-          path: "firmId",
-          select: ["_id", "name"],
-        },
-      ]);
+      const user = await User.findOne({ _id: id, isDeleted: false })
+        .select("-password")
+        .populate([
+          {
+            path: "firmId",
+            select: ["_id", "name", "isDeleted"],
+          },
+        ]);
 
       if (!user) {
         return { status: 404, message: "User not found!!" };
       }
 
-      return { status: 200, user, message: "user get successfully!!" };
+      const safeUser = stripPassword(user);
+      const firmIdStr = String((safeUser.firmId as any)?._id || safeUser.firmId || "");
+      safeUser.isSuperAdmin = safeUser.userType === "admin" && isSuperAdminFirmId(firmIdStr);
+
+      return { status: 200, user: safeUser, message: "user get successfully!!" };
     } catch (error: any) {
       return { status: 500, message: error.message };
     }
@@ -210,13 +285,13 @@ export class UserService {
         id,
         { isDeleted: false },
         { new: true },
-      );
+      ).select("-password");
 
       if (!user) {
         return { status: 404, message: "User not found!!" };
       }
 
-      return { status: 200, user, message: "user updated successfully!!" };
+      return { status: 200, user: stripPassword(user), message: "user updated successfully!!" };
     } catch (error: any) {
       return { status: 500, message: error.message };
     }
@@ -307,7 +382,8 @@ export class UserService {
         "cowMilk",
         "buffaloMilk",
         "hisabCycleDays",
-        "earnings"
+        "earnings",
+        "isActive"
       ]);
 
       if (!users && users.length) {
@@ -319,6 +395,7 @@ export class UserService {
 
         return {
           ...rest,
+          isActive: rest.isActive !== false,
           rate: milkRate,
         };
       });
@@ -346,13 +423,22 @@ export class UserService {
         "buffaloMilk",
         "hisabCycleDays",
         "earnings",
+        "isActive",
       ]);
 
       if (!users && users.length) {
         return { status: 404, message: "User not found!!" };
       }
 
-      return { status: 200, users: users, message: "user get successfully!!" };
+      const formattedFarmers = users.map((u: any) => {
+        const obj = u.toObject ? u.toObject() : u;
+        return {
+          ...obj,
+          isActive: obj.isActive !== false,
+        };
+      });
+
+      return { status: 200, users: formattedFarmers, message: "user get successfully!!" };
     } catch (error: any) {
       return { status: 500, message: error.message };
     }
@@ -365,7 +451,7 @@ export class UserService {
       }).populate([
         {
           path: "firmId",
-          select: ["_id", "name", "subscriptionExp"],
+          select: ["_id", "name", "subscriptionExp", "isDeleted"],
         },
       ]);
 
@@ -373,10 +459,14 @@ export class UserService {
         return { status: 404, message: "User not found!!" };
       }
 
+      if (user.firmId?.isDeleted) {
+        return { status: 403, message: "This business account has been deleted." };
+      }
+
       const isMatch = await bcrypt.compare(password, user.password);
 
       if (!isMatch) {
-        return { status: 500, message: "Invalid email or password" };
+        return { status: 401, message: "Invalid phone number or password." };
       }
 
       let tokenPayload: any = {
@@ -384,23 +474,19 @@ export class UserService {
         instituteId: user.firmId._id,
         name: user.name,
         phoneNumber: user.phoneNumber,
+        userType: user.userType,
       };
 
       let isSubscriptionExp = false;
-      // if (user.firmId?.subscriptionExp) {
-      //   tokenPayload.subscriptionExp = user.firmId?.subscriptionExp;
-
-      //   const today = new Date();
-      //   const subscriptionExp = new Date(user.firmId?.subscriptionExp);
-      //   console.log("today subscriptionExp : ",today,subscriptionExp);
-      //   isSubscriptionExp = today > subscriptionExp;
-      // }
-
       const token = generateAccessToken(tokenPayload);
+
+      const safeUser = stripPassword(user);
+      safeUser.isSuperAdmin =
+        safeUser.userType === "admin" && isSuperAdminFirmId(String(user.firmId?._id || ""));
 
       return {
         status: 200,
-        user,
+        user: safeUser,
         token,
         isSubscriptionExp,
         message: "Login successfully!!",
@@ -420,7 +506,7 @@ export class UserService {
         phoneNumber: data.phoneNumber,
       });
       if (isUserPresent) {
-        return { status: 401, message: "User Already Exist!!" };
+        return { status: 409, message: "User already exists with this phone number." };
       }
       const user = new User();
       user._id = `ADMN-${randomUUID()}`;
@@ -446,7 +532,7 @@ export class UserService {
 
       return {
         status: 200,
-        admin: savedUser,
+        admin: stripPassword(savedUser),
         token,
         message: "User Created!!",
       };
@@ -466,7 +552,7 @@ export class UserService {
     try {
       const userDoc = await User.findById(id);
       if (!userDoc) {
-        return { status: 404, message: "user not fond!!" };
+        return { status: 404, message: "User not found!!" };
       }
       
       const earningAdjustment = userDoc.userType === "customer" ? data.amount : -data.amount;
@@ -515,7 +601,7 @@ export class UserService {
       });
 
       if (!user) {
-        return { status: 404, message: "user not fond!!" };
+        return { status: 404, message: "User not found!!" };
       }
 
       return { status: 200, message: "Entry added!!" };
@@ -530,7 +616,7 @@ export class UserService {
       });
 
       if (!user) {
-        return { status: 404, message: "user not fond!!" };
+        return { status: 404, message: "User not found!!" };
       }
       return { status: 200, message: "Earnings updated!!" };
     } catch (error: any) {
@@ -543,7 +629,7 @@ export class UserService {
       const user = await User.findById(id).select("milkEntry");
 
       if (!user) {
-        return { status: 404, message: "user not fond!!" };
+        return { status: 404, message: "User not found!!" };
       }
       return { status: 200, user };
     } catch (error: any) {
@@ -567,7 +653,7 @@ export class UserService {
         { new: true },
       );
 
-      return { status: 200, nessage: "user updated!!" };
+      return { status: 200, message: "user updated!!" };
     } catch (error: any) {
       return { status: 500, message: error.message };
     }
@@ -583,7 +669,7 @@ export class UserService {
         { new: true },
       );
 
-      return { status: 200, nessage: "user updated!!" };
+      return { status: 200, message: "user updated!!" };
     } catch (error: any) {
       return { status: 500, message: error.message };
     }
@@ -642,7 +728,7 @@ export class UserService {
 
       return {
         status: 200,
-        nessage: "bookingKeep created!!",
+        message: "bookingKeep created!!",
         bookingkeep: savedBookingKeep,
       };
     } catch (error: any) {
@@ -670,7 +756,11 @@ export class UserService {
 
       let futureEntriesSum = 0;
       futureEntries.forEach(e => {
-        futureEntriesSum += Number(e.amount || 0);
+        const amt = Number(e.amount || 0);
+        // Farmer milk sale reduces earnings (-amt); normal purchase increases (+amt)
+        const signedAmt =
+          user.userType === "farmer" && e.entryType === "sale" ? -amt : amt;
+        futureEntriesSum += signedAmt;
       });
 
       let futureHistorySum = 0;
@@ -685,37 +775,77 @@ export class UserService {
       const currentHistory = futureHistory.filter(h => h.date <= toDate);
 
       let currentPeriodAmount = 0;
+      let milkSaleTotal = 0;
       let paid = 0;
 
       const financialHistory: any[] = [];
 
       currentEntries.forEach(e => {
         const amt = Number(e.amount || 0);
-        currentPeriodAmount += amt;
+        if (user.userType === "farmer" && e.entryType === "sale") {
+          milkSaleTotal -= amt;
+          const animalLabel = e.isBuffalo ? "BF" : "CW";
+          financialHistory.push({
+            _id: e._id,
+            type: "milk_sale",
+            date: e.date,
+            createdAt: (e as any).createdAt || e.date,
+            reason: `Milk Sale (${animalLabel} - ${Number(e.weight || 0)} kg @ ₹${Number(e.rate || 0).toFixed(2)})`,
+            amount: -amt,
+            weight: Number(e.weight || 0),
+            rate: Number(e.rate || 0),
+            isBuffalo: Boolean(e.isBuffalo),
+          });
+        } else {
+          currentPeriodAmount += amt;
+        }
       });
 
       currentHistory.forEach(h => {
         const amt = Number(h.amount || 0);
-        // Payments typically have no productName. Purchases have productName.
-        const isPayment = !h.productName;
+        // Payments have no productName. Purchases have productName.
+        const isPayment = !h.productName || String(h.productName).trim() === "";
         if (isPayment) {
           paid += amt;
+          financialHistory.push({
+            _id: h._id,
+            type: "payment",
+            date: h.date,
+            createdAt: (h as any).createdAt || h.date,
+            reason:
+              h.description && String(h.description).trim()
+                ? String(h.description).trim()
+                : user.userType === "farmer"
+                  ? "Payment Paid"
+                  : "Payment Received",
+            amount: amt,
+          });
         } else {
           currentPeriodAmount += amt;
           financialHistory.push({
+            _id: h._id,
             type: "purchase",
             date: h.date,
-            reason: isPayment ? (h.description || "Payment Received") : `Purchased: ${h.productName}`,
-            amount: amt
+            createdAt: (h as any).createdAt || h.date,
+            reason: `Purchased: ${h.productName}`,
+            amount: amt,
           });
         }
-
       });
 
-      financialHistory.sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime());
+      // Sort ascending by actual transaction date, with stable secondary tie-breakers
+      financialHistory.sort((a, b) => {
+        const dateDiff = new Date(a.date).getTime() - new Date(b.date).getTime();
+        if (dateDiff !== 0) return dateDiff;
+        const createdDiff =
+          new Date(a.createdAt || a.date).getTime() -
+          new Date(b.createdAt || b.date).getTime();
+        if (createdDiff !== 0) return createdDiff;
+        return String(a._id || "").localeCompare(String(b._id || ""));
+      });
 
       const totalPayable = previousPending + currentPeriodAmount;
-      const remaining = totalPayable + paid;
+      const remaining = totalPayable + paid + milkSaleTotal;
 
       return {
         status: 200,
@@ -725,6 +855,7 @@ export class UserService {
           periodEnd: toDate,
           previousPending,
           currentPeriodAmount,
+          milkSaleTotal,
           totalPayable,
           paid,
           remaining

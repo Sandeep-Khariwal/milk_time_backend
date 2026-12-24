@@ -1,5 +1,13 @@
 import { randomUUID } from "crypto";
+import mongoose from "mongoose";
 import Firm from "../modals/firm.modal";
+import User from "../modals/user.modal";
+import Entry from "../modals/entries.modal";
+import History from "../modals/history.modal";
+import DairySale from "../modals/dairySale.model";
+import Payment from "../modals/payment.model";
+import MilkRateChart from "../modals/milkRate.modal";
+import Bookkeeping from "../modals/bookkeeping.model";
 
 export class FirmService {
   public async createFirm(data: {
@@ -8,10 +16,16 @@ export class FirmService {
     admin: string;
   }) {
     try {
+      const trimmedAddress =
+        typeof data.address === "string" ? data.address.trim() : "";
+      if (!trimmedAddress) {
+        return { status: 400, message: "Address is required." };
+      }
+
       const firm = new Firm();
       firm._id = `FIRM-${randomUUID()}`;
       firm.name = data.name;
-      firm.address = data.address;
+      firm.address = trimmedAddress;
       firm.admin = data.admin;
 
       const subscriptionExp = new Date();
@@ -481,23 +495,189 @@ public async saleStock(id: string, stockId: string, quantity: number) {
     }
   }
 
-  public async getAllFirms() {
+  public async getFirmDependencyCounts(firmId: string) {
+    const firmUsers = await User.find({ firmId }).select(["_id", "userType", "isDeleted"]).lean();
+    const userIds = firmUsers.map((u: any) => String(u._id));
+    const nonAdminCount = firmUsers.filter(
+      (u: any) => u.userType !== "admin" && !u.isDeleted,
+    ).length;
+
+    const [
+      entries,
+      histories,
+      dairySales,
+      payments,
+      rateCharts,
+      bookkeeping,
+    ] = await Promise.all([
+      Entry.countDocuments({ firm: firmId }),
+      History.countDocuments({ firm: firmId }),
+      DairySale.countDocuments({ firm: firmId }),
+      Payment.countDocuments({ firm: firmId }),
+      MilkRateChart.countDocuments({ firmId }),
+      userIds.length > 0
+        ? Bookkeeping.countDocuments({ userId: { $in: userIds } })
+        : Promise.resolve(0),
+    ]);
+
+    const totalDependencies =
+      entries + histories + dairySales + payments + rateCharts + bookkeeping + nonAdminCount;
+
+    return {
+      entries,
+      histories,
+      dairySales,
+      payments,
+      rateCharts,
+      bookkeeping,
+      nonAdminUsers: nonAdminCount,
+      totalDependencies,
+    };
+  }
+
+  public async safeDeleteFirm(firmId: string, requesterFirmId: string) {
     try {
-      const firms: any = await Firm.find({})
-        .select(["_id", "name", "admin", "subscriptionExp","address"])
+      if (String(firmId) === String(requesterFirmId)) {
+        return {
+          status: 403,
+          message: "You cannot delete your own Super Admin firm.",
+        };
+      }
+
+      const firm = await Firm.findOne({ _id: firmId, isDeleted: { $ne: true } });
+      if (!firm) {
+        return { status: 404, message: "Firm not found." };
+      }
+
+      const deps = await this.getFirmDependencyCounts(firmId);
+      if (deps.totalDependencies > 0) {
+        return {
+          status: 409,
+          message:
+            "Cannot delete this firm because financial or business records already exist.",
+          dependencies: deps,
+        };
+      }
+
+      // Soft-delete firm and its admin user inside a transaction where supported
+      let usedTransaction = false;
+      const session = await mongoose.startSession();
+      try {
+        await session.withTransaction(async () => {
+          usedTransaction = true;
+          await Firm.findByIdAndUpdate(
+            firmId,
+            { $set: { isDeleted: true } },
+            { session },
+          );
+          await User.updateMany(
+            { firmId },
+            { $set: { isDeleted: true, isActive: false } },
+            { session },
+          );
+        });
+      } catch (txErr: any) {
+        const msg = String(txErr?.message || "");
+        if (
+          msg.includes("Transaction numbers") ||
+          msg.includes("replica set") ||
+          txErr?.code === 20
+        ) {
+          // Standalone MongoDB fallback (only when replica-set transactions are unsupported)
+          await Firm.findByIdAndUpdate(firmId, { $set: { isDeleted: true } });
+          await User.updateMany(
+            { firmId },
+            { $set: { isDeleted: true, isActive: false } },
+          );
+        } else {
+          throw txErr;
+        }
+      } finally {
+        await session.endSession();
+      }
+
+      return {
+        status: 200,
+        usedTransaction,
+        message: "Firm deleted successfully.",
+      };
+    } catch (error: any) {
+      return { status: 500, message: error.message };
+    }
+  }
+
+  public async getAllFirms(requesterFirmId?: string) {
+    try {
+      const firms: any[] = await Firm.find({ isDeleted: { $ne: true } })
+        .select(["_id", "name", "admin", "subscriptionExp", "address"])
         .populate([
           {
             path: "admin",
-            select: ["_id", "phoneNumber"],
+            select: ["_id", "name", "phoneNumber"],
           },
-        ]).sort({createdAt:-1});
+        ])
+        .sort({ createdAt: -1 })
+        .lean();
 
-      if (!firms && firms.length) {
-        return { status: 404, message: "firms not found!!" };
+      const firmIds = firms.map((f) => String(f._id));
+      const [
+        entryFirms,
+        historyFirms,
+        saleFirms,
+        paymentFirms,
+        chartFirms,
+        nonAdminUsers,
+        allFirmUsers,
+      ] = await Promise.all([
+        Entry.distinct("firm", { firm: { $in: firmIds } }),
+        History.distinct("firm", { firm: { $in: firmIds } }),
+        DairySale.distinct("firm", { firm: { $in: firmIds } }),
+        Payment.distinct("firm", { firm: { $in: firmIds } }),
+        MilkRateChart.distinct("firmId", { firmId: { $in: firmIds } }),
+        User.distinct("firmId", {
+          firmId: { $in: firmIds },
+          userType: { $ne: "admin" },
+          isDeleted: false,
+        }),
+        User.find({ firmId: { $in: firmIds } }).select(["_id", "firmId"]).lean(),
+      ]);
+
+      const blockedSet = new Set<string>([
+        ...entryFirms.map(String),
+        ...historyFirms.map(String),
+        ...saleFirms.map(String),
+        ...paymentFirms.map(String),
+        ...chartFirms.map(String),
+        ...nonAdminUsers.map(String),
+      ]);
+
+      const allUserIds = allFirmUsers.map((u: any) => String(u._id));
+      if (allUserIds.length > 0) {
+        const bkUserIds = await Bookkeeping.distinct("userId", {
+          userId: { $in: allUserIds },
+        });
+        const bkSet = new Set(bkUserIds.map(String));
+        for (const u of allFirmUsers as any[]) {
+          if (bkSet.has(String(u._id))) {
+            blockedSet.add(String(u.firmId));
+          }
+        }
       }
+
+      const enriched = firms.map((f) => {
+        const idStr = String(f._id);
+        const isOwnFirm = requesterFirmId ? idStr === String(requesterFirmId) : false;
+        return {
+          ...f,
+          address: f.address || "",
+          isOwnFirm,
+          isDeletable: !isOwnFirm && !blockedSet.has(idStr),
+        };
+      });
+
       return {
         status: 200,
-        firms,
+        firms: enriched,
       };
     } catch (error: any) {
       return { status: 500, message: error.message };

@@ -9,21 +9,32 @@ import {
   GetMonthlyPurchaseSummary,
   UpdateHistory,
 } from "../controller/history.controller";
+import { authenticateToken, requireRole } from "../middleware/jwtToken";
+import { UserType } from "../interfaces";
 const historyRouter = express.Router();
 
-historyRouter.post("/create", CreateHistory);
-historyRouter.put("/update/:id", UpdateHistory);
-historyRouter.put("/delete/:id", DeleteHistory);
+// Write operations: Admin only
+historyRouter.post("/create", authenticateToken, requireRole(UserType.ADMIN), CreateHistory);
+historyRouter.put("/update/:id", authenticateToken, requireRole(UserType.ADMIN), UpdateHistory);
+historyRouter.put("/delete/:id", authenticateToken, requireRole(UserType.ADMIN), DeleteHistory);
 
-historyRouter.get("/user/:id", GetUserHistory);
-historyRouter.get("/user/all/:id", GetUserAllHistory);
-historyRouter.get("/all/:id", GetAllHistory);
+// Read operations: Authenticated users (ownership & firm checks enforced in controller)
+historyRouter.get("/user/:id", authenticateToken, GetUserHistory);
+historyRouter.get("/user/all/:id", authenticateToken, GetUserAllHistory);
+historyRouter.get(
+  "/all/:id",
+  authenticateToken,
+  requireRole(UserType.ADMIN, UserType.DISTRIBUTER),
+  GetAllHistory,
+);
 historyRouter.get(
   "/user/monthly-summary/:id",
+  authenticateToken,
   GetMonthlyPurchaseSummary
 );
 historyRouter.get(
   "/user/payment/:id",
+  authenticateToken,
   GetUserPaymentHistory
 );
 

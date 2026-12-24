@@ -1,11 +1,98 @@
-import { Request, Response } from "express";
+import { Response } from "express";
 import { HistoryService } from "../services/history.service";
 import { UserService } from "../services/user.service";
 import { FirmService } from "../services/firm.service";
 import { UserType } from "../interfaces";
+import { clientRequest } from "../middleware/jwtToken";
+import History from "../modals/history.modal";
+import User from "../modals/user.modal";
 
-export const CreateHistory = async (req: Request, res: Response) => {
+const denyForbidden = (res: Response, message = "Forbidden: You do not have permission to perform this action.") => {
+  res.status(403).json({
+    success: false,
+    status: 403,
+    message,
+    data: null,
+  });
+};
+
+const assertCanAccessUserHistory = async (
+  req: clientRequest,
+  res: Response,
+  targetUserId: string,
+): Promise<boolean> => {
+  const authUser = req.user;
+  if (!authUser) {
+    res.status(401).json({
+      success: false,
+      status: 401,
+      message: "Authentication required. Please log in.",
+      data: null,
+    });
+    return false;
+  }
+
+  // Farmers and customers can only read their own history
+  if (authUser.userType === UserType.FARMER || authUser.userType === UserType.CUSTOMER) {
+    if (String(authUser._id) !== String(targetUserId)) {
+      denyForbidden(res, "Forbidden: You can only view your own history.");
+      return false;
+    }
+    return true;
+  }
+
+  // Admins and distributers can only read history of users inside their own firm
+  const targetUser = await User.findById(targetUserId).select(["_id", "firmId"]);
+  if (!targetUser) {
+    res.status(404).json({
+      success: false,
+      status: 404,
+      message: "User not found!!",
+      data: null,
+    });
+    return false;
+  }
+
+  if (String(targetUser.firmId) !== String(authUser.firmId)) {
+    denyForbidden(res, "Forbidden: You cannot access records from another firm.");
+    return false;
+  }
+
+  return true;
+};
+
+const getAuthorizedHistoryForFirm = async (
+  req: clientRequest,
+  res: Response,
+  historyId: string,
+) => {
+  const authUser = req.user;
+  const existing = await History.findById(historyId);
+  if (!existing) {
+    res.status(404).json({
+      success: false,
+      status: 404,
+      message: "History record not found!",
+      data: null,
+    });
+    return null;
+  }
+
+  if (String(existing.firm) !== String(authUser?.firmId)) {
+    denyForbidden(res, "Forbidden: You cannot modify records from another firm.");
+    return null;
+  }
+
+  return existing;
+};
+
+export const CreateHistory = async (req: clientRequest, res: Response) => {
   const data = req.body;
+  if (data.firm && String(data.firm) !== String(req.user?.firmId)) {
+    denyForbidden(res, "Forbidden: You cannot create history records for another firm.");
+    return;
+  }
+
   const historyService = new HistoryService();
   const userService = new UserService();
   const firmService = new FirmService();
@@ -16,12 +103,13 @@ export const CreateHistory = async (req: Request, res: Response) => {
 
   const histData = {
     ...data,
+    firm: data.firm || req.user?.firmId,
     amount: isCustomer ? data.amount : -data.amount,
   };
 
   const response: any = await historyService.createHistory(histData);
 
-  await firmService.saleStock(data.firm, data.stockId, data.quantity);
+  await firmService.saleStock(histData.firm, data.stockId, data.quantity);
 
   if (response["status"] === 200) {
     const history = response["history"];
@@ -56,8 +144,10 @@ export const CreateHistory = async (req: Request, res: Response) => {
   }
 };
 
-export const GetUserHistory = async (req: Request, res: Response) => {
+export const GetUserHistory = async (req: clientRequest, res: Response) => {
   const { id } = req.params;
+  if (!(await assertCanAccessUserHistory(req, res, id))) return;
+
   const historyService = new HistoryService();
 
   const response = await historyService.getUsersHistory(id);
@@ -75,8 +165,10 @@ export const GetUserHistory = async (req: Request, res: Response) => {
   }
 };
 
-export const GetUserAllHistory = async (req: Request, res: Response) => {
+export const GetUserAllHistory = async (req: clientRequest, res: Response) => {
   const { id } = req.params;
+  if (!(await assertCanAccessUserHistory(req, res, id))) return;
+
   const historyService = new HistoryService();
 
   const response = await historyService.getUserAllsHistory(id);
@@ -94,8 +186,13 @@ export const GetUserAllHistory = async (req: Request, res: Response) => {
   }
 };
 
-export const GetAllHistory = async (req: Request, res: Response) => {
+export const GetAllHistory = async (req: clientRequest, res: Response) => {
   const { id } = req.params;
+  if (String(id) !== String(req.user?.firmId)) {
+    denyForbidden(res, "Forbidden: You cannot access history from another firm.");
+    return;
+  }
+
   const { month } = req.query
 
   const historyService = new HistoryService();
@@ -121,28 +218,29 @@ export const GetAllHistory = async (req: Request, res: Response) => {
   }
 };
 
-export const UpdateHistory = async (req: Request, res: Response) => {
-
+export const UpdateHistory = async (req: clientRequest, res: Response) => {
   const { id } = req.params;
   const { userId, quantity, amount } = req.body;
+
+  const existing = await getAuthorizedHistoryForFirm(req, res, id);
+  if (!existing) return;
 
   const historyService = new HistoryService();
   const userService = new UserService();
 
-
-
   const histResp = await historyService.updateHistory(id, quantity, amount);
 
   if (histResp["status"] === 200) {
-
     const actualAmount: number = histResp["nextAmount"] ?? 0;
-    await userService.addEarnings(userId, actualAmount);
+    const effectiveUserId = userId || existing.user;
+    if (effectiveUserId) {
+      await userService.addEarnings(effectiveUserId, actualAmount);
+    }
 
     res.status(histResp["status"]).json({
       status: histResp["status"],
       message: histResp["message"],
-    })
-
+    });
   } else {
     res
       .status(histResp["status"])
@@ -150,10 +248,12 @@ export const UpdateHistory = async (req: Request, res: Response) => {
   }
 };
 
-export const DeleteHistory = async (req: Request, res: Response) => {
-
+export const DeleteHistory = async (req: clientRequest, res: Response) => {
   const { id } = req.params;
   const { userId, amount, userType } = req.body;
+
+  const existing = await getAuthorizedHistoryForFirm(req, res, id);
+  if (!existing) return;
 
   const historyService = new HistoryService();
   const userService = new UserService();
@@ -163,18 +263,21 @@ export const DeleteHistory = async (req: Request, res: Response) => {
   let updateAmount = amount;
   if (userType === UserType.CUSTOMER) {
     isCustomer = true;
-    updateAmount = -amount
+    updateAmount = -amount;
   }
 
-  // calculate the earnings
-  const userResp: any = await userService.getUserById(userId)
-  await userService.addHistoryInUser(userId, id, updateAmount, isCustomer);
+  const effectiveUserId = userId || existing.user;
+  if (effectiveUserId) {
+    await userService.addHistoryInUser(effectiveUserId, id, updateAmount, isCustomer);
+  }
   const response: any = await historyService.deleteHistoryById(id);
 
   if (response["status"] === 200) {
-    const deletedHist = response["history"]
-    const firmId = userResp["user"].firmId._id
-    await firmService.addStock(firmId, deletedHist.quantity, "", deletedHist.productName);
+    const deletedHist = response["history"];
+    const firmId = String(existing.firm || req.user?.firmId || "");
+    if (firmId && deletedHist?.productName) {
+      await firmService.addStock(firmId, deletedHist.quantity, "", deletedHist.productName);
+    }
 
     res.status(response["status"]).json({
       status: response["status"],
@@ -189,10 +292,12 @@ export const DeleteHistory = async (req: Request, res: Response) => {
 
 
 export const GetMonthlyPurchaseSummary = async (
-  req: Request,
+  req: clientRequest,
   res: Response,
 ) => {
   const { id } = req.params;
+  if (!(await assertCanAccessUserHistory(req, res, id))) return;
+
   const { fromDate, toDate } = req.query;
 
   const historyService = new HistoryService();
@@ -212,16 +317,21 @@ export const GetMonthlyPurchaseSummary = async (
 
 
 export const GetUserPaymentHistory = async (
-  req: Request,
+  req: clientRequest,
   res: Response,
 ) => {
   try {
     const { id } = req.params;
+    if (!(await assertCanAccessUserHistory(req, res, id))) return;
+
     const { fromDate, toDate } = req.query;
 
     if (!fromDate || !toDate) {
       return res.status(400).json({
+        success: false,
+        status: 400,
         message: "fromDate and toDate are required",
+        data: null,
       });
     }
 
@@ -236,7 +346,10 @@ export const GetUserPaymentHistory = async (
     return res.status(result.status).json(result);
   } catch (error: any) {
     return res.status(500).json({
-      message: error.message,
+      success: false,
+      status: 500,
+      message: "Unable to fetch payment history.",
+      data: null,
     });
   }
 };

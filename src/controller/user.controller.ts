@@ -4,7 +4,7 @@ import { UserService } from "../services/user.service";
 import { FirmService } from "../services/firm.service";
 import { clientRequest } from "../middleware/jwtToken";
 import { HistoryService } from "../services/history.service";
-import { EntryService } from "../services/entry.service";
+import { EntryService, computeUserDailyStatus } from "../services/entry.service";
 
 export const CreateUser = async (req: Request, res: Response) => {
   const data = req.body;
@@ -47,27 +47,118 @@ export const CreateUser = async (req: Request, res: Response) => {
   }
 };
 
-export const UpdateNameAndPassword = async (req: Request, res: Response) => {
+export const UpdateNameAndPassword = async (req: clientRequest, res: Response) => {
   const { id } = req.params;
   const { name, password } = req.body;
-  console.log("name, password : ", name, password);
+
+  // Verify the authenticated admin is updating their own account
+  if (!req.user || String(req.user._id) !== String(id)) {
+    res.status(403).json({
+      success: false,
+      status: 403,
+      message: "Forbidden: You can only update your own account settings.",
+      data: null,
+    });
+    return;
+  }
 
   const userService = new UserService();
   const firmService = new FirmService();
 
+  let updatedPassword = false;
+  if (typeof password === "string" && password.trim().length > 0) {
+    const pwResp = await userService.updatePassword(id, password);
+    if (pwResp["status"] !== 200) {
+      res.status(pwResp["status"]).json({
+        success: false,
+        status: pwResp["status"],
+        message: pwResp["message"],
+        data: null,
+      });
+      return;
+    }
+    updatedPassword = true;
+  }
+
+  if (typeof name === "string" && name.trim().length > 0) {
+    const firmId = String(req.user.firmId || "");
+    if (firmId) {
+      const firmResp = await firmService.updateFirmName(firmId, name.trim());
+      if (firmResp["status"] !== 200) {
+        res.status(firmResp["status"]).json({
+          success: false,
+          status: firmResp["status"],
+          message: firmResp["message"],
+          data: null,
+        });
+        return;
+      }
+    }
+  }
+
+  res.status(200).json({
+    success: true,
+    status: 200,
+    message: updatedPassword
+      ? "Settings and password updated successfully."
+      : "Settings updated successfully.",
+  });
+};
+
+export const ToggleUserActiveStatus = async (req: clientRequest, res: Response) => {
+  const { id } = req.params;
+  const { isActive } = req.body;
+
+  if (typeof isActive !== "boolean") {
+    res.status(400).json({
+      success: false,
+      status: 400,
+      message: "isActive must be a boolean value (true or false).",
+      data: null,
+    });
+    return;
+  }
+
+  const userService = new UserService();
+  const response = await userService.toggleUserActiveStatus(
+    id,
+    isActive,
+    String(req.user?.firmId || ""),
+  );
+
+  res.status(response.status).json(response);
+};
+
+export const SuperAdminResetPassword = async (req: clientRequest, res: Response) => {
+  const { id } = req.params;
+  const { password } = req.body;
+
+  if (typeof password !== "string" || password.trim().length < 4) {
+    res.status(400).json({
+      success: false,
+      status: 400,
+      message: "New password must be at least 4 characters long.",
+      data: null,
+    });
+    return;
+  }
+
+  const userService = new UserService();
   const response = await userService.updatePassword(id, password);
 
-  if (response["status"] === 200) {
-    const firmId: string = response["user"]?.firmId ?? "";
-    await firmService.updateFirmName(firmId, name);
-    res.status(response["status"]).json({
-      status: response["status"],
-      message: response["message"],
+  if (response.status === 200) {
+    res.status(200).json({
+      success: true,
+      status: 200,
+      message: "Password reset successfully.",
     });
   } else {
-    res
-      .status(response["status"])
-      .json({ status: response["status"], message: response["message"] });
+    res.status(response.status).json({
+      success: false,
+      status: response.status,
+      message: response.message,
+      data: null,
+    });
   }
 };
 
@@ -228,17 +319,22 @@ export const getAllCustomers = async (req: clientRequest, res: Response) => {
   const entryService = new EntryService();
 
   const response = await userService.getAllCustomersByFirmId(id);
-  const shiftResp = await entryService.getUserIdsWithEntryToday(id);
+  const shiftResp: any = await entryService.getDailyShiftStatusByFirm(id);
 
   if (response["status"] === 200 && shiftResp["status"] === 200) {
-    const userIdsWithEntry = new Set((shiftResp["userIds"] || []).map((uid: any) => String(uid)));
+    const statusMap = shiftResp["statusMap"] || {};
+    const isMorningNow = Boolean(shiftResp["isMorning"]);
     const formatedUser = response["users"]?.map((usrs: any) => {
       const uObj = usrs.toObject ? usrs.toObject() : usrs;
-      const milkUpdated = userIdsWithEntry.has(String(uObj._id));
+      const computed = computeUserDailyStatus(
+        uObj,
+        statusMap[String(uObj._id)],
+        isMorningNow,
+      );
 
       return {
         ...uObj,
-        milkUpdated,
+        ...computed,
       };
     });
 
@@ -248,6 +344,7 @@ export const getAllCustomers = async (req: clientRequest, res: Response) => {
       currentShift: shiftResp["shift"],
       shiftName: shiftResp["shift"] === "M" ? "Morning" : "Evening",
       istDate: shiftResp["istDateString"],
+      isMorning: isMorningNow,
       message: response["message"],
     });
   } else {
@@ -262,18 +359,23 @@ export const getAllFarmers = async (req: clientRequest, res: Response) => {
   const entryService = new EntryService();
 
   const response = await userService.getAllFarmersByFirmId(id);
-  const shiftResp = await entryService.getUserIdsWithEntryToday(id);
+  const shiftResp: any = await entryService.getDailyShiftStatusByFirm(id);
 
   if (response["status"] === 200 && shiftResp["status"] === 200) {
-    const userIdsWithEntry = new Set((shiftResp["userIds"] || []).map((uid: any) => String(uid)));
+    const statusMap = shiftResp["statusMap"] || {};
+    const isMorningNow = Boolean(shiftResp["isMorning"]);
 
     const formatedUser = response["users"]?.map((u: any) => {
       const usrs = u.toObject ? u.toObject() : u;
-      const milkUpdated = userIdsWithEntry.has(String(usrs._id));
+      const computed = computeUserDailyStatus(
+        usrs,
+        statusMap[String(usrs._id)],
+        isMorningNow,
+      );
 
       return {
         ...usrs,
-        milkUpdated,
+        ...computed,
       };
     });
 
@@ -283,6 +385,7 @@ export const getAllFarmers = async (req: clientRequest, res: Response) => {
       currentShift: shiftResp["shift"],
       shiftName: shiftResp["shift"] === "M" ? "Morning" : "Evening",
       istDate: shiftResp["istDateString"],
+      isMorning: isMorningNow,
       message: response["message"],
     });
   } else {
@@ -295,15 +398,33 @@ export const getAllFarmers = async (req: clientRequest, res: Response) => {
 export const SetPaymentForUser = async (req: clientRequest, res: Response) => {
   const { id } = req.params;
   const data = req.body;
+  const numericAmount = Number(data.amount);
+
+  if (!Number.isFinite(numericAmount) || numericAmount === 0) {
+    res.status(400).json({
+      success: false,
+      status: 400,
+      message: "Payment amount must be a valid non-zero number.",
+      data: null,
+    });
+    return;
+  }
+
   const userService = new UserService();
   const historyService = new HistoryService();
+
+  const isCustomer = data.userType === "customer";
+  const defaultDescription = isCustomer ? "Payment Received" : "Payment Paid";
 
   const historyData = {
     user: id,
     firm: data.firmId || data.firm,
     productName: "",
-    description: data.description || "Payment Received",
-    amount: data.amount,
+    description:
+      typeof data.description === "string" && data.description.trim()
+        ? data.description.trim()
+        : defaultDescription,
+    amount: numericAmount,
     quantity: 0,
     date: data.date ? new Date(data.date) : new Date(),
   };
@@ -313,15 +434,15 @@ export const SetPaymentForUser = async (req: clientRequest, res: Response) => {
   let response: any = { status: 500, message: "Payment failed" };
 
   if (historyResponse.status === 200) {
-    const isCustomer = data.userType === "customer";
-    response = await userService.addEarnings(id, data.amount);
+    response = await userService.addEarnings(id, numericAmount);
     await userService.addHistoryInUser(id, historyResponse.history._id, 0, isCustomer);
   }
 
   if (response["status"] === 200) {
     res.status(response["status"]).json({
       status: response["status"],
-      message: response["message"],
+      message: isCustomer ? "Payment received successfully." : "Payment recorded successfully.",
+      history: historyResponse.history,
     });
   } else {
     res

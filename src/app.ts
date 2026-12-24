@@ -15,6 +15,7 @@ import { DeleteHtmlForm } from "./helper/deleteAccount";
 import Razorpay from "razorpay";
 import dairySaleRouter from "./routes/dairySale.route";
 import milkRateRouter from "./routes/milkRate.route";
+import { errorHandler } from "./middleware/errorHandler";
 import fs from "fs";
 dns.setServers(["8.8.8.8", "8.8.4.4"]);
 
@@ -88,6 +89,9 @@ const startServer = async () => {
       const formHtml = DeleteHtmlForm()
       res.send(formHtml);
     });
+
+    // Centralized JSON error handling middleware
+    app.use(errorHandler);
 
     app.listen(PORT, () => {
       console.log(`🚀 started on port http://localhost:${PORT}`);

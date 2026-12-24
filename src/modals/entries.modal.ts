@@ -13,6 +13,7 @@ interface EntriesModel {
   timeZone:string;
   isBuffalo:boolean;
   isEdited:boolean;
+  entryType?: "purchase" | "sale";
   date: Date;
 }
 
@@ -63,6 +64,11 @@ const entriesSchema = new Schema<EntriesModel>(
     isEdited: {
       type: Boolean,
       default:false
+    },
+    entryType: {
+      type: String,
+      enum: ["purchase", "sale"],
+      default: "purchase",
     },
     date: {
       type: Date,

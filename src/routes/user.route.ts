@@ -18,14 +18,35 @@ import {
   SetPaymentForUser,
   UpdateNameAndPassword,
   GetSettlementSummary,
+  ToggleUserActiveStatus,
+  SuperAdminResetPassword,
 } from "../controller/user.controller";
-import { authenticateToken } from "../middleware/jwtToken";
+import { authenticateToken, requireRole } from "../middleware/jwtToken";
+import { requireSuperAdmin } from "../middleware/superAdmin";
+import { UserType } from "../interfaces";
 const userRouter = express.Router();
 
 userRouter.post("/create", CreateUser);
 userRouter.post("/login", LoginUser);
 userRouter.post("/createBooking/:id", CreateBookKeeping);
-userRouter.put("/updateAdmin/:id", UpdateNameAndPassword);
+userRouter.put(
+  "/updateAdmin/:id",
+  authenticateToken,
+  requireRole(UserType.ADMIN),
+  UpdateNameAndPassword,
+);
+userRouter.put(
+  "/toggleStatus/:id",
+  authenticateToken,
+  requireRole(UserType.ADMIN),
+  ToggleUserActiveStatus,
+);
+userRouter.put(
+  "/superadmin/reset-password/:id",
+  authenticateToken,
+  requireSuperAdmin,
+  SuperAdminResetPassword,
+);
 userRouter.put("/saleProduct/:id", SaleProduct);
 
 userRouter.put("/delete/:id", DeleteUser);

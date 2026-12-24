@@ -11,6 +11,7 @@ interface UserModel {
   userCode: string;
   hisabCycleDays?: number;
   isDeleted: boolean;
+  isActive?: boolean;
 
   // fields for customers
   earnings?: number;
@@ -86,6 +87,10 @@ const userSchema = new Schema<UserModel>(
     isDeleted: {
       type: Boolean,
       default: false,
+    },
+    isActive: {
+      type: Boolean,
+      default: true,
     },
     userType: {
       type: String,

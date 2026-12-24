@@ -11,6 +11,7 @@ interface FirmModel {
   farmers: string[];
   stocks: { _id?: any; item: string; quantity: number; price: number }[];
   subscriptionExp: Date;
+  isDeleted?: boolean;
 }
 const firmSchema = new Schema<FirmModel>(
   {
@@ -71,6 +72,10 @@ const firmSchema = new Schema<FirmModel>(
     subscriptionExp: {
       type: Date,
       default: new Date(),
+    },
+    isDeleted: {
+      type: Boolean,
+      default: false,
     },
   },
   { timestamps: true },

@@ -2,13 +2,29 @@ import { Request, Response } from "express";
 import { EntryService } from "../services/entry.service";
 import { UserService } from "../services/user.service";
 import { FirmService } from "../services/firm.service";
+import { getISTDateString, parseISTDateParam } from "../helper/helperFunctions";
+import { clientRequest } from "../middleware/jwtToken";
+import User from "../modals/user.modal";
+
+// In-memory idempotency cache for bulk submissions (5-minute TTL)
+const BULK_IDEMPOTENCY_TTL_MS = 5 * 60 * 1000;
+const bulkIdempotencyCache = new Map<string, { timestamp: number; statusCode: number; body: any }>();
+
+const pruneBulkIdempotencyCache = () => {
+  const now = Date.now();
+  for (const [key, value] of bulkIdempotencyCache.entries()) {
+    if (now - value.timestamp > BULK_IDEMPOTENCY_TTL_MS) {
+      bulkIdempotencyCache.delete(key);
+    }
+  }
+};
 
 export const CreateEntry = async (req: Request, res: Response) => {
   const data = req.body;
   const entryService = new EntryService();
   const userService = new UserService();
 
-  let response:any;
+  let response: any;
 
   if (data._id) {
     response = await entryService.editEntry(data);
@@ -27,10 +43,14 @@ export const CreateEntry = async (req: Request, res: Response) => {
       });
     } else {
       const entry = response["entry"];
-      //update entry id in customer
+      const isFarmerSale =
+        entry.entryType === "sale" && response["targetUserType"] === "farmer";
+      const earningsDelta = isFarmerSale ? -Number(entry.amount) : Number(entry.amount);
+
+      // update entry id in customer/farmer
       await userService.addEntryId(data.customer, entry._id);
-      // update earnings in user
-      await userService.addEarnings(data.customer, entry.amount);
+      // update earnings in user (negative for farmer milk sale)
+      await userService.addEarnings(data.customer, earningsDelta);
 
       res.status(response["status"]).json({
         status: response["status"],
@@ -43,6 +63,220 @@ export const CreateEntry = async (req: Request, res: Response) => {
       .status(response["status"])
       .json({ status: response["status"], message: response["message"] });
   }
+};
+
+export const CreateBulkEntries = async (req: Request, res: Response): Promise<void> => {
+  const customReq = req as clientRequest;
+  const authFirmId = String(customReq.user?.firmId || "");
+
+  if (!authFirmId) {
+    res.status(401).json({
+      success: false,
+      status: 401,
+      message: "Authentication required. Please log in.",
+      data: null,
+    });
+    return;
+  }
+
+  const { entries, userType, date, requestId } = req.body || {};
+
+  if (requestId && typeof requestId === "string" && requestId.trim()) {
+    pruneBulkIdempotencyCache();
+    const cacheKey = `${authFirmId}:${requestId.trim()}`;
+    const cached = bulkIdempotencyCache.get(cacheKey);
+    if (cached) {
+      res.status(cached.statusCode).json(cached.body);
+      return;
+    }
+  }
+
+  if (!Array.isArray(entries) || entries.length === 0) {
+    res.status(400).json({
+      success: false,
+      status: 400,
+      message: "Please provide at least one milk entry row.",
+      data: null,
+    });
+    return;
+  }
+
+  if (userType !== "farmer" && userType !== "customer") {
+    res.status(400).json({
+      success: false,
+      status: 400,
+      message: 'Invalid userType. Allowed values are "farmer" or "customer".',
+      data: null,
+    });
+    return;
+  }
+
+  const entryService = new EntryService();
+  const userService = new UserService();
+
+  const saved: any[] = [];
+  const failed: any[] = [];
+
+  for (let i = 0; i < entries.length; i++) {
+    const row = entries[i] || {};
+    const rowCustomerId = String(row.customer || "").trim();
+    const rowName = String(row.name || rowCustomerId || `Row ${i + 1}`);
+
+    try {
+      if (!rowCustomerId) {
+        failed.push({
+          index: i,
+          customer: rowCustomerId,
+          name: rowName,
+          reason: "Missing user ID.",
+        });
+        continue;
+      }
+
+      const targetUser = await User.findById(rowCustomerId)
+        .select(["_id", "name", "userType", "firmId", "isActive", "isDeleted"])
+        .lean();
+
+      if (!targetUser || targetUser.isDeleted) {
+        failed.push({
+          index: i,
+          customer: rowCustomerId,
+          name: rowName,
+          reason: "User not found.",
+        });
+        continue;
+      }
+
+      if (String(targetUser.firmId) !== authFirmId) {
+        failed.push({
+          index: i,
+          customer: rowCustomerId,
+          name: targetUser.name || rowName,
+          reason: "User does not belong to your firm.",
+        });
+        continue;
+      }
+
+      if (targetUser.userType !== userType) {
+        failed.push({
+          index: i,
+          customer: rowCustomerId,
+          name: targetUser.name || rowName,
+          reason: `User is not a ${userType}.`,
+        });
+        continue;
+      }
+
+      if (targetUser.isActive === false) {
+        failed.push({
+          index: i,
+          customer: rowCustomerId,
+          name: targetUser.name || rowName,
+          reason: "Account is inactive.",
+        });
+        continue;
+      }
+
+      const rowDate = row.date || date;
+      const rowEntryType = row.entryType ?? "purchase";
+      if (rowEntryType !== "purchase" && rowEntryType !== "sale") {
+        failed.push({
+          index: i,
+          customer: rowCustomerId,
+          name: targetUser.name || rowName,
+          reason: 'Invalid entryType. Allowed values are "purchase" or "sale".',
+        });
+        continue;
+      }
+
+      const createResult = await entryService.createEntry({
+        weight: Number(row.weight),
+        fat: Number(row.fat) || 0,
+        snf: Number(row.snf) || 0,
+        clr: Number(row.clr) || 0,
+        rate: Number(row.rate),
+        amount: Number(row.amount),
+        customer: rowCustomerId,
+        firm: authFirmId,
+        timeZone: row.timeZone === "M" ? "M" : "E",
+        isBuffalo: Boolean(row.isBuffalo),
+        date: rowDate ? new Date(rowDate) : new Date(),
+        entryType: rowEntryType,
+      });
+
+      if (createResult.status !== 200 || !createResult.entry) {
+        failed.push({
+          index: i,
+          customer: rowCustomerId,
+          name: targetUser.name || rowName,
+          reason: createResult.message || "Failed to save entry.",
+        });
+        continue;
+      }
+
+      const savedEntry = createResult.entry;
+      const isFarmerSale =
+        savedEntry.entryType === "sale" && targetUser.userType === "farmer";
+      const earningsDelta = isFarmerSale
+        ? -Number(savedEntry.amount)
+        : Number(savedEntry.amount);
+
+      await userService.addEntryId(rowCustomerId, savedEntry._id);
+      await userService.addEarnings(rowCustomerId, earningsDelta);
+
+      saved.push({
+        index: i,
+        customer: rowCustomerId,
+        name: targetUser.name || rowName,
+        entry: savedEntry,
+      });
+    } catch (err: any) {
+      failed.push({
+        index: i,
+        customer: rowCustomerId,
+        name: rowName,
+        reason: err?.message || "Unexpected error while saving entry.",
+      });
+    }
+  }
+
+  const savedCount = saved.length;
+  const failedCount = failed.length;
+  const totalSubmitted = entries.length;
+
+  const statusCode =
+    savedCount === 0 ? 400 : failedCount === 0 ? 200 : 207;
+
+  const message =
+    savedCount === 0
+      ? "No entries were saved. Please fix the highlighted rows and try again."
+      : failedCount === 0
+        ? `Successfully saved ${savedCount} entr${savedCount === 1 ? "y" : "ies"}.`
+        : `Saved ${savedCount} of ${totalSubmitted} entries. ${failedCount} failed.`;
+
+  const body = {
+    success: savedCount > 0,
+    status: statusCode,
+    message,
+    data: {
+      saved,
+      failed,
+      savedCount,
+      failedCount,
+      totalSubmitted,
+    },
+  };
+
+  if (requestId && typeof requestId === "string" && requestId.trim() && savedCount > 0) {
+    const cacheKey = `${authFirmId}:${requestId.trim()}`;
+    bulkIdempotencyCache.set(cacheKey, {
+      timestamp: Date.now(),
+      statusCode,
+      body,
+    });
+  }
+
+  res.status(statusCode).json(body);
 };
 
 export const GetUserEntries = async (req: Request, res: Response) => {
@@ -58,38 +292,97 @@ export const GetUserEntries = async (req: Request, res: Response) => {
       data: resp["entries"],
     });
   } else {
-    res.status(200).json({
-      status: 200,
-      message: resp["message"],
+    const errStatus = resp["status"] || 500;
+    res.status(errStatus).json({
+      success: false,
+      status: errStatus,
+      message: resp["message"] || "Unable to fetch entries.",
+      data: null,
     });
   }
 };
 export const GetTodayAllEntries = async (req: Request, res: Response) => {
   const { id } = req.params;
+  const dateParam = typeof req.query.date === "string" ? req.query.date : undefined;
+
+  let referenceDate = new Date();
+  let selectedDate = getISTDateString(referenceDate);
+
+  if (dateParam && dateParam.trim() !== "") {
+    const parsed = parseISTDateParam(dateParam);
+    if (!parsed.valid || !parsed.referenceDate || !parsed.istDateString) {
+      res.status(400).json({
+        success: false,
+        status: 400,
+        message: "Invalid date format. Please use YYYY-MM-DD.",
+        data: null,
+      });
+      return;
+    }
+    referenceDate = parsed.referenceDate;
+    selectedDate = parsed.istDateString;
+  }
+
   const entriesService = new EntryService();
-  const firmService = new FirmService()
-  const userService = new UserService()
+  const firmService = new FirmService();
+  const userService = new UserService();
 
-  const response = await entriesService.getTodayEntriesByCustomer(id);
-  const firmResp = await firmService.getFirmInfoById(id)
-  const userResp = await userService.getAllUsers(id)
+  const rawPage = req.query.page;
+  const rawLimit = req.query.limit;
+  const rawUserType = typeof req.query.userType === "string" ? req.query.userType : undefined;
 
-  if (response["status"] === 200 && firmResp["status"] === 200 , userResp["status"]===200) {
+  const paginationOptions =
+    rawPage !== undefined || rawLimit !== undefined || rawUserType !== undefined
+      ? {
+          page: rawPage !== undefined ? Number(rawPage) : undefined,
+          limit: rawLimit !== undefined ? Number(rawLimit) : undefined,
+          userType:
+            rawUserType === "farmer" || rawUserType === "customer"
+              ? (rawUserType as "farmer" | "customer")
+              : undefined,
+        }
+      : undefined;
 
+  const response = await entriesService.getTodayEntriesByCustomer(
+    id,
+    referenceDate,
+    paginationOptions,
+  );
+  const firmResp = await firmService.getFirmInfoById(id);
+  const userResp = await userService.getAllUsers(id);
+
+  if (response["status"] === 200 && firmResp["status"] === 200 && userResp["status"] === 200) {
     const users = {
       ...firmResp["firmInfo"],
-     farmers:userResp["data"].farmers
-    }
-    
+      farmers: userResp["data"].farmers,
+    };
+
     res.status(200).json({
       status: 200,
+      selectedDate,
       data: response["entries"],
-      firmInfo:users,
-      totals: response["totals"]
+      firmInfo: users,
+      totals: response["totals"],
+      ...(response["pagination"] ? { pagination: response["pagination"] } : {}),
     });
   } else {
-    res
-      .status(response["status"])
-      .json({ status: response["status"], message: response["message"] });
+    const errStatus =
+      response["status"] !== 200
+        ? response["status"]
+        : firmResp["status"] !== 200
+          ? firmResp["status"]
+          : userResp["status"];
+    const errMsg =
+      response["status"] !== 200
+        ? response["message"]
+        : firmResp["status"] !== 200
+          ? firmResp["message"]
+          : userResp["message"];
+    res.status(errStatus || 500).json({
+      success: false,
+      status: errStatus || 500,
+      message: errMsg || "Unable to fetch daily entries.",
+      data: null,
+    });
   }
 };

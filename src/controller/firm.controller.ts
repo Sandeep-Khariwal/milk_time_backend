@@ -1,11 +1,23 @@
 import { Request, Response } from "express";
 import { UserService } from "../services/user.service";
 import { FirmService } from "../services/firm.service";
+import { clientRequest } from "../middleware/jwtToken";
 
 export const CreateFirm = async (req: Request, res: Response) => {
   const data = req.body;
-  console.log("Firm data" , data );
-  
+  const trimmedAddress =
+    typeof data.address === "string" ? data.address.trim() : "";
+
+  if (!trimmedAddress) {
+    res.status(400).json({
+      success: false,
+      status: 400,
+      message: "Address is required.",
+      data: null,
+    });
+    return;
+  }
+
   const userService = new UserService();
   const firmService = new FirmService();
 
@@ -16,7 +28,7 @@ export const CreateFirm = async (req: Request, res: Response) => {
     const token = adminResp["token"];
     const firmResp: any = await firmService.createFirm({
       name: data.firmName,
-      address: data.address,
+      address: trimmedAddress,
       admin: admin._id,
     });
 
@@ -135,12 +147,11 @@ export const AddStock = async (req: Request, res: Response) => {
       .json({ status: response["status"], message: response["message"] });
   }
 };
-export const GetAllFirms = async (req: Request, res: Response) => {
-
+export const GetAllFirms = async (req: clientRequest, res: Response) => {
   const firmService = new FirmService();
-
-  //update stock
-  const response:any = await firmService.getAllFirms();
+  const response: any = await firmService.getAllFirms(
+    String(req.user?.firmId || ""),
+  );
 
   if (response["status"] === 200) {
     res.status(response["status"]).json({
@@ -152,4 +163,16 @@ export const GetAllFirms = async (req: Request, res: Response) => {
       .status(response["status"])
       .json({ status: response["status"], message: response["message"] });
   }
+};
+
+export const DeleteFirm = async (req: clientRequest, res: Response) => {
+  const { id } = req.params;
+  const firmService = new FirmService();
+
+  const response: any = await firmService.safeDeleteFirm(
+    id,
+    String(req.user?.firmId || ""),
+  );
+
+  res.status(response.status).json(response);
 };
