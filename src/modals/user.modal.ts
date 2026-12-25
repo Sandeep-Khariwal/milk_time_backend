@@ -1,9 +1,20 @@
 import { model, Schema } from "mongoose";
 
+export interface DistributorPermissions {
+  addMilkEntry: boolean;
+  farmerPayment: boolean;
+  customerPayment: boolean;
+  editMilkEntry: boolean;
+  viewStocks: boolean;
+  manageStocks: boolean;
+}
+
 interface UserModel {
   _id: string;
   name: string;
   phoneNumber: string;
+  email?: string;
+  emailVerified?: boolean;
   userType: string;
   token: string;
   password: string;
@@ -12,6 +23,8 @@ interface UserModel {
   hisabCycleDays?: number;
   isDeleted: boolean;
   isActive?: boolean;
+  tokenVersion?: number;
+  permissions?: DistributorPermissions;
 
   // fields for customers
   earnings?: number;
@@ -53,6 +66,15 @@ const userSchema = new Schema<UserModel>(
       type: String,
       default: "",
     },
+    email: {
+      type: String,
+      trim: true,
+      lowercase: true,
+    },
+    emailVerified: {
+      type: Boolean,
+      default: false,
+    },
     earnings: {
       type: Number,
     },
@@ -91,6 +113,28 @@ const userSchema = new Schema<UserModel>(
     isActive: {
       type: Boolean,
       default: true,
+    },
+    tokenVersion: {
+      type: Number,
+      default: 0,
+    },
+    permissions: {
+      type: {
+        addMilkEntry: { type: Boolean, default: false },
+        farmerPayment: { type: Boolean, default: false },
+        customerPayment: { type: Boolean, default: false },
+        editMilkEntry: { type: Boolean, default: false },
+        viewStocks: { type: Boolean, default: false },
+        manageStocks: { type: Boolean, default: false },
+      },
+      default: () => ({
+        addMilkEntry: false,
+        farmerPayment: false,
+        customerPayment: false,
+        editMilkEntry: false,
+        viewStocks: false,
+        manageStocks: false,
+      }),
     },
     userType: {
       type: String,
@@ -180,6 +224,15 @@ const userSchema = new Schema<UserModel>(
     }
   },
   { timestamps: true },
+);
+
+// Safe partial unique index: ignores existing users with missing or empty email
+userSchema.index(
+  { email: 1 },
+  {
+    unique: true,
+    partialFilterExpression: { email: { $type: "string", $gt: "" } },
+  },
 );
 
 export default model<UserModel>("user", userSchema);

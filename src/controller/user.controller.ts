@@ -1,6 +1,8 @@
 import { UserType } from "../interfaces";
 import { Request, Response } from "express";
 import { UserService } from "../services/user.service";
+import { EmailVerificationService } from "../services/emailVerification.service";
+import { PasswordResetService } from "../services/passwordReset.service";
 import { FirmService } from "../services/firm.service";
 import { clientRequest } from "../middleware/jwtToken";
 import { HistoryService } from "../services/history.service";
@@ -581,4 +583,210 @@ export const GetSettlementSummary = async (req: Request, res: Response) => {
       message: response["message"]
     });
   }
+};
+
+export const GetDistributorPermissions = async (req: clientRequest, res: Response) => {
+  const { id } = req.params;
+  const adminFirmId = String(req.user?.firmId || "");
+
+  if (!adminFirmId) {
+    res.status(401).json({
+      success: false,
+      status: 401,
+      message: "Authentication required. Please log in.",
+      data: null,
+    });
+    return;
+  }
+
+  const userService = new UserService();
+  const response = await userService.getDistributorPermissions(id, adminFirmId);
+
+  if (response.status === 200) {
+    res.status(200).json({
+      success: true,
+      status: 200,
+      message: response.message,
+      data: {
+        distributor: response.distributor,
+        permissions: response.permissions,
+      },
+    });
+  } else {
+    res.status(response.status).json({
+      success: false,
+      status: response.status,
+      message: response.message,
+      data: null,
+    });
+  }
+};
+
+export const UpdateDistributorPermissions = async (req: clientRequest, res: Response) => {
+  const { id } = req.params;
+  const adminFirmId = String(req.user?.firmId || "");
+
+  if (!adminFirmId) {
+    res.status(401).json({
+      success: false,
+      status: 401,
+      message: "Authentication required. Please log in.",
+      data: null,
+    });
+    return;
+  }
+
+  const userService = new UserService();
+  const response = await userService.updateDistributorPermissions(id, adminFirmId, req.body);
+
+  if (response.status === 200) {
+    res.status(200).json({
+      success: true,
+      status: 200,
+      message: response.message,
+      data: {
+        distributor: response.distributor,
+        permissions: response.permissions,
+      },
+    });
+  } else {
+    res.status(response.status).json({
+      success: false,
+      status: response.status,
+      message: response.message,
+      data: null,
+    });
+  }
+};
+
+export const RegisterOrUpdateEmail = async (req: clientRequest, res: Response) => {
+  const userId = String(req.user?._id || "");
+  if (!userId) {
+    res.status(401).json({
+      success: false,
+      status: 401,
+      message: "Authentication required. Please log in.",
+      data: null,
+    });
+    return;
+  }
+
+  const service = new EmailVerificationService();
+  const response = await service.registerOrUpdateEmail(userId, req.body?.email);
+
+  res.status(response.status).json({
+    success: response.status === 200,
+    status: response.status,
+    message: response.message,
+    data: {
+      email: response.email,
+      emailVerified: response.emailVerified,
+      expiresAt: response.expiresAt,
+      resendAvailableAt: response.resendAvailableAt,
+      retryAfterSeconds: response.retryAfterSeconds,
+    },
+  });
+};
+
+export const ResendEmailVerification = async (req: clientRequest, res: Response) => {
+  const userId = String(req.user?._id || "");
+  if (!userId) {
+    res.status(401).json({
+      success: false,
+      status: 401,
+      message: "Authentication required. Please log in.",
+      data: null,
+    });
+    return;
+  }
+
+  const service = new EmailVerificationService();
+  const response = await service.resendVerificationCode(userId);
+
+  res.status(response.status).json({
+    success: response.status === 200,
+    status: response.status,
+    message: response.message,
+    data: {
+      email: response.email,
+      emailVerified: response.emailVerified,
+      expiresAt: response.expiresAt,
+      resendAvailableAt: response.resendAvailableAt,
+      retryAfterSeconds: response.retryAfterSeconds,
+    },
+  });
+};
+
+export const VerifyEmailCode = async (req: clientRequest, res: Response) => {
+  const userId = String(req.user?._id || "");
+  if (!userId) {
+    res.status(401).json({
+      success: false,
+      status: 401,
+      message: "Authentication required. Please log in.",
+      data: null,
+    });
+    return;
+  }
+
+  const service = new EmailVerificationService();
+  const response = await service.verifyEmailCode(userId, req.body?.code);
+
+  res.status(response.status).json({
+    success: response.status === 200,
+    status: response.status,
+    message: response.message,
+    data: {
+      email: response.email,
+      emailVerified: response.emailVerified,
+      user: response.user,
+    },
+  });
+};
+
+export const ForgotPasswordRequestOtp = async (req: Request, res: Response) => {
+  const clientIp = req.ip || req.socket.remoteAddress || "unknown";
+
+  const service = new PasswordResetService();
+  const response = await service.requestOtp(req.body?.email, clientIp);
+
+  res.status(response.status).json({
+    success: response.success,
+    status: response.status,
+    message: response.message,
+    data: null,
+  });
+};
+
+export const ForgotPasswordVerifyOtp = async (req: Request, res: Response) => {
+  const service = new PasswordResetService();
+  const response = await service.verifyOtp(req.body?.email, req.body?.otp);
+
+  res.status(response.status).json({
+    success: response.success,
+    status: response.status,
+    message: response.message,
+    data: response.success
+      ? {
+          resetToken: response.resetToken,
+          resetTokenExpiresAt: response.resetTokenExpiresAt,
+        }
+      : null,
+  });
+};
+
+export const ForgotPasswordReset = async (req: Request, res: Response) => {
+  const service = new PasswordResetService();
+  const response = await service.resetPassword(
+    req.body?.resetToken,
+    req.body?.newPassword,
+    req.body?.confirmPassword,
+  );
+
+  res.status(response.status).json({
+    success: response.success,
+    status: response.status,
+    message: response.message,
+    data: null,
+  });
 };

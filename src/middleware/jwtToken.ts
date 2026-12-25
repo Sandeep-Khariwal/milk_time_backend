@@ -11,6 +11,7 @@ export const generateAccessToken = (data: {
   name: string;
   userType?: string;
   subscriptionExp?: Date;
+  tokenVersion?: number;
 }): string => {
   const payload = {
     _id: data._id,
@@ -18,6 +19,7 @@ export const generateAccessToken = (data: {
     name: data.name,
     subscriptionExp: data.subscriptionExp,
     instituteId: data.instituteId,
+    tokenVersion: data.tokenVersion ?? 0,
     ...(data.userType ? { userType: data.userType } : {}),
   };
   return jwt.sign(payload, process.env.TOKEN_SECRET as Secret, {
@@ -88,13 +90,16 @@ export const authenticateToken = async (
       return;
     }
 
-    // Resolve current role and firmId from DB for backward compatibility with existing JWTs
+    // Resolve current role, firmId, permissions, active status, and tokenVersion from DB
     const dbUser = await User.findOne({ _id: decoded._id, isDeleted: false }).select([
       "_id",
       "name",
       "phoneNumber",
       "userType",
       "firmId",
+      "permissions",
+      "isActive",
+      "tokenVersion",
     ]);
 
     if (!dbUser) {
@@ -102,6 +107,30 @@ export const authenticateToken = async (
         success: false,
         status: 401,
         message: "User account not found or has been deactivated.",
+        data: null,
+      });
+      return;
+    }
+
+    // Reject explicitly deactivated accounts on every protected request
+    if (dbUser.isActive === false) {
+      res.status(403).json({
+        success: false,
+        status: 403,
+        message: "Your account is inactive. Please contact your admin.",
+        data: null,
+      });
+      return;
+    }
+
+    // Backward-compatible session invalidation: missing tokenVersion treated as 0
+    const dbTokenVersion = Number(dbUser.tokenVersion ?? 0);
+    const jwtTokenVersion = Number(decoded.tokenVersion ?? 0);
+    if (jwtTokenVersion !== dbTokenVersion) {
+      res.status(401).json({
+        success: false,
+        status: 401,
+        message: "Your session has been invalidated. Please log in again.",
         data: null,
       });
       return;

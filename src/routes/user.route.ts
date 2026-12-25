@@ -20,14 +20,26 @@ import {
   GetSettlementSummary,
   ToggleUserActiveStatus,
   SuperAdminResetPassword,
+  GetDistributorPermissions,
+  UpdateDistributorPermissions,
+  RegisterOrUpdateEmail,
+  ResendEmailVerification,
+  VerifyEmailCode,
+  ForgotPasswordRequestOtp,
+  ForgotPasswordVerifyOtp,
+  ForgotPasswordReset,
 } from "../controller/user.controller";
 import { authenticateToken, requireRole } from "../middleware/jwtToken";
 import { requireSuperAdmin } from "../middleware/superAdmin";
+import { requirePaymentPermissionByTarget } from "../middleware/distributorPermissions";
 import { UserType } from "../interfaces";
 const userRouter = express.Router();
 
 userRouter.post("/create", CreateUser);
 userRouter.post("/login", LoginUser);
+userRouter.post("/forgot-password/request-otp", ForgotPasswordRequestOtp);
+userRouter.post("/forgot-password/verify-otp", ForgotPasswordVerifyOtp);
+userRouter.post("/forgot-password/reset", ForgotPasswordReset);
 userRouter.post("/createBooking/:id", CreateBookKeeping);
 userRouter.put(
   "/updateAdmin/:id",
@@ -47,14 +59,34 @@ userRouter.put(
   requireSuperAdmin,
   SuperAdminResetPassword,
 );
+userRouter.get(
+  "/distributer/permissions/:id",
+  authenticateToken,
+  requireRole(UserType.ADMIN),
+  GetDistributorPermissions,
+);
+userRouter.put(
+  "/distributer/permissions/:id",
+  authenticateToken,
+  requireRole(UserType.ADMIN),
+  UpdateDistributorPermissions,
+);
 userRouter.put("/saleProduct/:id", SaleProduct);
 
 userRouter.put("/delete/:id", DeleteUser);
 userRouter.put("/deleteFromDb/:id", DeleteUserFromDb);
-userRouter.put("/setPayment/:id", SetPaymentForUser);
+userRouter.put(
+  "/setPayment/:id",
+  authenticateToken,
+  requirePaymentPermissionByTarget,
+  SetPaymentForUser,
+);
 userRouter.put("/restore/:id", RestoreUserById);
 
 userRouter.get("/getUser", authenticateToken, GetUser);
+userRouter.put("/email", authenticateToken, RegisterOrUpdateEmail);
+userRouter.post("/email/resend-verification", authenticateToken, ResendEmailVerification);
+userRouter.post("/email/verify", authenticateToken, VerifyEmailCode);
 userRouter.get("/getUserBookings/:id", GetUserBookings);
 userRouter.get("/getUser/:id", GetUserById);
 userRouter.get("/getDeletedUser/:id", GetDeletedUsers);

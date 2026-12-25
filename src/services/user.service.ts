@@ -6,6 +6,11 @@ import bookkeepingModel from "../modals/bookkeeping.model";
 import Entry from "../modals/entries.modal";
 import History from "../modals/history.modal";
 import { isSuperAdminFirmId } from "../middleware/superAdmin";
+import {
+  DEFAULT_DISTRIBUTOR_PERMISSIONS,
+  normalizeDistributorPermissions,
+  validateDistributorPermissionsPayload,
+} from "../middleware/distributorPermissions";
 
 const stripPassword = (userDoc: any) => {
   if (!userDoc) return userDoc;
@@ -80,6 +85,11 @@ export class UserService {
 
       user.password = hashedPassword;
 
+      if (data.userType === "distributer") {
+        // Least-privilege default: newly created distributors start with all permissions disabled
+        user.permissions = { ...DEFAULT_DISTRIBUTOR_PERMISSIONS };
+      }
+
       const savedUser = await user.save();
 
       return { status: 200, user: stripPassword(savedUser), message: "User Created!!" };
@@ -101,7 +111,10 @@ export class UserService {
 
       const user = await User.findByIdAndUpdate(
         id,
-        { $set: { password: hashedPassword } },
+        {
+          $set: { password: hashedPassword },
+          $inc: { tokenVersion: 1 },
+        },
         { new: true },
       ).select("-password");
 
@@ -153,6 +166,93 @@ export class UserService {
         message: isActive
           ? `${existing.name} activated successfully.`
           : `${existing.name} deactivated successfully.`,
+      };
+    } catch (error: any) {
+      return { status: 500, message: error.message };
+    }
+  }
+
+  public async getDistributorPermissions(distributorId: string, adminFirmId: string) {
+    try {
+      const distributor = await User.findOne({ _id: distributorId, isDeleted: false })
+        .select(["_id", "name", "phoneNumber", "userType", "firmId", "permissions"])
+        .lean();
+
+      if (!distributor) {
+        return { status: 404, message: "Distributor not found." };
+      }
+
+      if (distributor.userType !== "distributer") {
+        return { status: 400, message: "Permissions can only be managed for distributor accounts." };
+      }
+
+      if (String(distributor.firmId) !== String(adminFirmId)) {
+        return { status: 403, message: "Forbidden: You cannot access distributors from another firm." };
+      }
+
+      return {
+        status: 200,
+        distributor: {
+          _id: distributor._id,
+          name: distributor.name,
+          phoneNumber: distributor.phoneNumber,
+          permissions: normalizeDistributorPermissions(distributor.permissions),
+        },
+        permissions: normalizeDistributorPermissions(distributor.permissions),
+        message: "Distributor permissions loaded successfully.",
+      };
+    } catch (error: any) {
+      return { status: 500, message: error.message };
+    }
+  }
+
+  public async updateDistributorPermissions(
+    distributorId: string,
+    adminFirmId: string,
+    rawPayload: any,
+  ) {
+    try {
+      const validation = validateDistributorPermissionsPayload(rawPayload);
+      if (!validation.valid || !validation.permissions) {
+        return { status: 400, message: validation.message || "Invalid permissions payload." };
+      }
+
+      const existing = await User.findOne({ _id: distributorId, isDeleted: false })
+        .select(["_id", "name", "userType", "firmId"])
+        .lean();
+
+      if (!existing) {
+        return { status: 404, message: "Distributor not found." };
+      }
+
+      if (existing.userType !== "distributer") {
+        return { status: 400, message: "Permissions can only be managed for distributor accounts." };
+      }
+
+      if (String(existing.firmId) !== String(adminFirmId)) {
+        return { status: 403, message: "Forbidden: You cannot modify distributors from another firm." };
+      }
+
+      const updated = await User.findByIdAndUpdate(
+        distributorId,
+        { $set: { permissions: validation.permissions } },
+        { new: true },
+      )
+        .select(["_id", "name", "phoneNumber", "userType", "permissions"])
+        .lean();
+
+      const normalized = normalizeDistributorPermissions(updated?.permissions);
+
+      return {
+        status: 200,
+        distributor: {
+          _id: updated?._id,
+          name: updated?.name,
+          phoneNumber: updated?.phoneNumber,
+          permissions: normalized,
+        },
+        permissions: normalized,
+        message: "Distributor permissions updated successfully.",
       };
     } catch (error: any) {
       return { status: 500, message: error.message };
@@ -223,15 +323,25 @@ export class UserService {
         buffaloRate: data.buffaloRate,
         cowRate: data.cowRate,
       };
-      // Only update password if a non-empty string is explicitly supplied
-      if (typeof data.password === "string" && data.password.trim().length > 0) {
+      // Only update password (and invalidate existing JWTs via tokenVersion) when a non-empty password is supplied
+      const hasNewPassword =
+        typeof data.password === "string" && data.password.trim().length > 0;
+      let updateQuery: any;
+      if (hasNewPassword) {
         const saltRounds = 10;
         updateData.password = await bcrypt.hash(data.password, saltRounds);
+        updateQuery = {
+          $set: updateData,
+          $inc: { tokenVersion: 1 },
+        };
       } else {
         delete updateData.password;
+        updateQuery = {
+          $set: updateData,
+        };
       }
 
-      const savedUser = await User.findByIdAndUpdate(id, updateData, {
+      const savedUser = await User.findByIdAndUpdate(id, updateQuery, {
         new: true,
       }).select("-password");
 
@@ -272,6 +382,9 @@ export class UserService {
       const safeUser = stripPassword(user);
       const firmIdStr = String((safeUser.firmId as any)?._id || safeUser.firmId || "");
       safeUser.isSuperAdmin = safeUser.userType === "admin" && isSuperAdminFirmId(firmIdStr);
+      if (safeUser.userType === "distributer") {
+        safeUser.permissions = normalizeDistributorPermissions(safeUser.permissions);
+      }
 
       return { status: 200, user: safeUser, message: "user get successfully!!" };
     } catch (error: any) {
@@ -463,6 +576,14 @@ export class UserService {
         return { status: 403, message: "This business account has been deleted." };
       }
 
+      // Reject explicitly deactivated accounts; legacy accounts with undefined isActive remain active
+      if (user.isActive === false) {
+        return {
+          status: 403,
+          message: "Your account is inactive. Please contact your admin.",
+        };
+      }
+
       const isMatch = await bcrypt.compare(password, user.password);
 
       if (!isMatch) {
@@ -475,6 +596,7 @@ export class UserService {
         name: user.name,
         phoneNumber: user.phoneNumber,
         userType: user.userType,
+        tokenVersion: Number(user.tokenVersion ?? 0),
       };
 
       let isSubscriptionExp = false;
@@ -483,6 +605,9 @@ export class UserService {
       const safeUser = stripPassword(user);
       safeUser.isSuperAdmin =
         safeUser.userType === "admin" && isSuperAdminFirmId(String(user.firmId?._id || ""));
+      if (safeUser.userType === "distributer") {
+        safeUser.permissions = normalizeDistributorPermissions(safeUser.permissions);
+      }
 
       return {
         status: 200,
