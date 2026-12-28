@@ -13,6 +13,7 @@ export const DISTRIBUTOR_PERMISSION_KEYS: DistributorPermissionKey[] = [
   "editMilkEntry",
   "viewStocks",
   "manageStocks",
+  "createUsers",
 ];
 
 export const DEFAULT_DISTRIBUTOR_PERMISSIONS: DistributorPermissions = {
@@ -22,6 +23,7 @@ export const DEFAULT_DISTRIBUTOR_PERMISSIONS: DistributorPermissions = {
   editMilkEntry: false,
   viewStocks: false,
   manageStocks: false,
+  createUsers: false,
 };
 
 /**
@@ -43,6 +45,7 @@ export const normalizeDistributorPermissions = (
     editMilkEntry: safe.editMilkEntry === true,
     viewStocks,
     manageStocks,
+    createUsers: safe.createUsers === true,
   };
 };
 
@@ -60,6 +63,9 @@ export const validateDistributorPermissionsPayload = (
   const candidate = body.permissions && typeof body.permissions === "object" ? body.permissions : body;
 
   for (const key of DISTRIBUTOR_PERMISSION_KEYS) {
+    if (key === "createUsers" && candidate[key] === undefined) {
+      continue; // Backward compatibility: missing createUsers fails closed to false
+    }
     if (typeof candidate[key] !== "boolean") {
       return {
         valid: false,
@@ -357,5 +363,118 @@ export const requirePaymentPermissionByTarget = async (
     sendForbidden(res, "Forbidden: You do not have permission to perform this action.");
   } catch {
     sendForbidden(res, "Forbidden: Unable to verify permissions.");
+  }
+};
+
+/**
+ * Route-specific middleware for POST /api/v1/user/create:
+ * - Always requires authentication (active, non-deleted user in DB).
+ * - Enforces firm ownership (blocks cross-firm creation or editing).
+ * - ADMIN: allowed within their own firm.
+ * - DISTRIBUTER: allowed ONLY when DB permission createUsers === true,
+ *   and strictly limited to FARMER and CUSTOMER accounts within their own firm.
+ *   Prevents self-elevation, creating admins/distributors, or injecting permissions.
+ * - All other roles: rejected with 403 Forbidden.
+ */
+export const requireCreateUserPermission = async (
+  req: Request,
+  res: Response,
+  next: NextFunction,
+): Promise<void> => {
+  try {
+    const trusted = await resolveTrustedUser(req as clientRequest, res);
+    if (!trusted) return;
+
+    if (trusted.userType !== UserType.ADMIN && trusted.userType !== UserType.DISTRIBUTER) {
+      sendForbidden(res, "Forbidden: You do not have permission to manage accounts.");
+      return;
+    }
+
+    const requestedFirmId = req.body?.firmId ?? req.body?.firm;
+    if (!assertFirmMatchesParamIfPresent(trusted.firmId, requestedFirmId)) {
+      sendForbidden(res, "Forbidden: Cross-firm account operations are not allowed.");
+      return;
+    }
+
+    const isUpdate = Boolean(req.body?._id && String(req.body._id).trim() !== "");
+
+    if (isUpdate) {
+      const targetUser = await User.findById(req.body._id)
+        .select(["_id", "firmId", "userType", "isDeleted"])
+        .lean();
+
+      if (!targetUser || targetUser.isDeleted) {
+        res.status(404).json({
+          success: false,
+          status: 404,
+          message: "User not found!!",
+          data: null,
+        });
+        return;
+      }
+
+      if (String(targetUser.firmId) !== trusted.firmId) {
+        sendForbidden(res, "Forbidden: Cannot modify accounts from another firm.");
+        return;
+      }
+
+      if (trusted.userType === UserType.DISTRIBUTER) {
+        if (!trusted.permissions.createUsers) {
+          sendForbidden(
+            res,
+            "Forbidden: You do not have permission to manage farmer or customer accounts.",
+          );
+          return;
+        }
+        if (
+          targetUser.userType !== UserType.FARMER &&
+          targetUser.userType !== UserType.CUSTOMER
+        ) {
+          sendForbidden(
+            res,
+            "Forbidden: Distributors can only manage farmer or customer accounts.",
+          );
+          return;
+        }
+        // Prevent privilege escalation / permission tampering
+        delete req.body.permissions;
+        delete req.body.isSuperAdmin;
+        delete req.body.userType;
+        req.body.firmId = trusted.firmId;
+      }
+
+      next();
+      return;
+    }
+
+    // Creating a new account
+    const requestedType = req.body?.userType;
+    if (trusted.userType === UserType.DISTRIBUTER) {
+      if (!trusted.permissions.createUsers) {
+        sendForbidden(
+          res,
+          "Forbidden: You do not have permission to create farmer or customer accounts.",
+        );
+        return;
+      }
+      if (requestedType !== UserType.FARMER && requestedType !== UserType.CUSTOMER) {
+        sendForbidden(
+          res,
+          "Forbidden: Distributors can only create farmer or customer accounts.",
+        );
+        return;
+      }
+      delete req.body.permissions;
+      delete req.body.isSuperAdmin;
+    }
+
+    // Always bind new accounts to the requester's trusted firm
+    if (req.body && typeof req.body === "object") {
+      req.body.firmId = trusted.firmId;
+    }
+
+    next();
+  } catch {
+    sendForbidden(res, "Forbidden: Unable to verify account-creation permissions.");
   }
 };

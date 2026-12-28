@@ -31,11 +31,19 @@ import {
 } from "../controller/user.controller";
 import { authenticateToken, requireRole } from "../middleware/jwtToken";
 import { requireSuperAdmin } from "../middleware/superAdmin";
-import { requirePaymentPermissionByTarget } from "../middleware/distributorPermissions";
+import {
+  requireCreateUserPermission,
+  requirePaymentPermissionByTarget,
+} from "../middleware/distributorPermissions";
 import { UserType } from "../interfaces";
 const userRouter = express.Router();
 
-userRouter.post("/create", CreateUser);
+userRouter.post(
+  "/create",
+  authenticateToken,
+  requireCreateUserPermission,
+  CreateUser,
+);
 userRouter.post("/login", LoginUser);
 userRouter.post("/forgot-password/request-otp", ForgotPasswordRequestOtp);
 userRouter.post("/forgot-password/verify-otp", ForgotPasswordVerifyOtp);

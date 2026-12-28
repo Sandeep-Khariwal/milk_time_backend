@@ -2,9 +2,10 @@ import { Request, Response } from "express";
 import { EntryService } from "../services/entry.service";
 import { UserService } from "../services/user.service";
 import { FirmService } from "../services/firm.service";
-import { getISTDateString, parseISTDateParam } from "../helper/helperFunctions";
+import { getISTDateString, getISTDayBoundaries, parseISTDateParam } from "../helper/helperFunctions";
 import { clientRequest } from "../middleware/jwtToken";
 import User from "../modals/user.modal";
+import Entry from "../modals/entries.modal";
 
 // In-memory idempotency cache for bulk submissions (5-minute TTL)
 const BULK_IDEMPOTENCY_TTL_MS = 5 * 60 * 1000;
@@ -115,7 +116,10 @@ export const CreateBulkEntries = async (req: Request, res: Response): Promise<vo
   const userService = new UserService();
 
   const saved: any[] = [];
+  const duplicates: any[] = [];
+  const skipped: any[] = [];
   const failed: any[] = [];
+  const seenBatchKeys = new Set<string>();
 
   for (let i = 0; i < entries.length; i++) {
     const row = entries[i] || {};
@@ -177,7 +181,19 @@ export const CreateBulkEntries = async (req: Request, res: Response): Promise<vo
         continue;
       }
 
-      const rowDate = row.date || date;
+      const rowDateRaw = row.date || date;
+      const parsedRowDate = rowDateRaw ? new Date(rowDateRaw) : new Date();
+      if (isNaN(parsedRowDate.getTime())) {
+        failed.push({
+          index: i,
+          customer: rowCustomerId,
+          name: targetUser.name || rowName,
+          reason: "Invalid entry date.",
+        });
+        continue;
+      }
+
+      const normalizedShift: "M" | "E" = row.timeZone === "M" ? "M" : "E";
       const rowEntryType = row.entryType ?? "purchase";
       if (rowEntryType !== "purchase" && rowEntryType !== "sale") {
         failed.push({
@@ -186,6 +202,57 @@ export const CreateBulkEntries = async (req: Request, res: Response): Promise<vo
           name: targetUser.name || rowName,
           reason: 'Invalid entryType. Allowed values are "purchase" or "sale".',
         });
+        continue;
+      }
+
+      const istDateKey = getISTDateString(parsedRowDate);
+      const batchKey = `${rowCustomerId}|${istDateKey}|${normalizedShift}|${rowEntryType}`;
+      if (seenBatchKeys.has(batchKey)) {
+        const dupInfo = {
+          index: i,
+          customer: rowCustomerId,
+          name: targetUser.name || rowName,
+          date: istDateKey,
+          timeZone: normalizedShift,
+          code: "DUPLICATE_ENTRY",
+          reason: "Duplicate entry in the same request for this date and shift.",
+        };
+        duplicates.push(dupInfo);
+        skipped.push(dupInfo);
+        failed.push(dupInfo);
+        continue;
+      }
+
+      // Check existing entry in DB for same firm, person, IST business date, shift, and entryType
+      const { dayStartUtc, dayEndUtc } = getISTDayBoundaries(parsedRowDate);
+      const shiftValues =
+        normalizedShift === "M" ? ["M", "Morning"] : ["E", "Evening"];
+      const existingEntry = await Entry.findOne({
+        firm: authFirmId,
+        customer: rowCustomerId,
+        date: { $gte: dayStartUtc, $lte: dayEndUtc },
+        timeZone: { $in: shiftValues },
+        ...(rowEntryType === "sale"
+          ? { entryType: "sale" }
+          : { $or: [{ entryType: "purchase" }, { entryType: { $exists: false } }, { entryType: null }] }),
+      })
+        .select(["_id"])
+        .lean();
+
+      if (existingEntry) {
+        seenBatchKeys.add(batchKey);
+        const dupInfo = {
+          index: i,
+          customer: rowCustomerId,
+          name: targetUser.name || rowName,
+          date: istDateKey,
+          timeZone: normalizedShift,
+          code: "DUPLICATE_ENTRY",
+          reason: "Entry already exists for this date and shift.",
+        };
+        duplicates.push(dupInfo);
+        skipped.push(dupInfo);
+        failed.push(dupInfo);
         continue;
       }
 
@@ -198,9 +265,9 @@ export const CreateBulkEntries = async (req: Request, res: Response): Promise<vo
         amount: Number(row.amount),
         customer: rowCustomerId,
         firm: authFirmId,
-        timeZone: row.timeZone === "M" ? "M" : "E",
+        timeZone: normalizedShift,
         isBuffalo: Boolean(row.isBuffalo),
-        date: rowDate ? new Date(rowDate) : new Date(),
+        date: parsedRowDate,
         entryType: rowEntryType,
       });
 
@@ -209,10 +276,14 @@ export const CreateBulkEntries = async (req: Request, res: Response): Promise<vo
           index: i,
           customer: rowCustomerId,
           name: targetUser.name || rowName,
+          date: istDateKey,
+          timeZone: normalizedShift,
           reason: createResult.message || "Failed to save entry.",
         });
         continue;
       }
+
+      seenBatchKeys.add(batchKey);
 
       const savedEntry = createResult.entry;
       const isFarmerSale =
@@ -228,6 +299,8 @@ export const CreateBulkEntries = async (req: Request, res: Response): Promise<vo
         index: i,
         customer: rowCustomerId,
         name: targetUser.name || rowName,
+        date: istDateKey,
+        timeZone: normalizedShift,
         entry: savedEntry,
       });
     } catch (err: any) {
@@ -241,6 +314,8 @@ export const CreateBulkEntries = async (req: Request, res: Response): Promise<vo
   }
 
   const savedCount = saved.length;
+  const duplicateCount = duplicates.length;
+  const skippedCount = skipped.length;
   const failedCount = failed.length;
   const totalSubmitted = entries.length;
 
@@ -249,10 +324,14 @@ export const CreateBulkEntries = async (req: Request, res: Response): Promise<vo
 
   const message =
     savedCount === 0
-      ? "No entries were saved. Please fix the highlighted rows and try again."
+      ? duplicateCount === totalSubmitted && duplicateCount > 0
+        ? `All ${duplicateCount} selected entr${duplicateCount === 1 ? "y already exists" : "ies already exist"}.`
+        : "No entries were saved. Please fix the highlighted rows and try again."
       : failedCount === 0
         ? `Successfully saved ${savedCount} entr${savedCount === 1 ? "y" : "ies"}.`
-        : `Saved ${savedCount} of ${totalSubmitted} entries. ${failedCount} failed.`;
+        : duplicateCount > 0
+          ? `Saved ${savedCount} of ${totalSubmitted} entries. ${duplicateCount} duplicate/skipped, ${failedCount - duplicateCount} failed.`
+          : `Saved ${savedCount} of ${totalSubmitted} entries. ${failedCount} failed.`;
 
   const body = {
     success: savedCount > 0,
@@ -260,8 +339,12 @@ export const CreateBulkEntries = async (req: Request, res: Response): Promise<vo
     message,
     data: {
       saved,
+      duplicates,
+      skipped,
       failed,
       savedCount,
+      duplicateCount,
+      skippedCount,
       failedCount,
       totalSubmitted,
     },

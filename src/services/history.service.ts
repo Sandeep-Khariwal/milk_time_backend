@@ -50,7 +50,7 @@ export class HistoryService {
         })
         .sort({ date: -1 });
 
-      if (!histories && !histories.length) {
+      if (!histories) {
         return { status: 404, message: "No History found!!" };
       }
 
@@ -95,7 +95,7 @@ export class HistoryService {
         select: ["_id", "name"],
       });
 
-      if (!histories && !histories.length) {
+      if (!histories) {
         return { status: 404, message: "No History found!!" };
       }
 
@@ -121,7 +121,7 @@ export class HistoryService {
         select: ["_id", "name"],
       });
 
-      if (!histories && !histories.length) {
+      if (!histories) {
         return { status: 404, message: "No History found!!" };
       }
 

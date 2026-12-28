@@ -77,16 +77,15 @@ export const computeUserDailyStatus = (
 
   let milkUpdated = false;
   if (requiresMorning && requiresEvening) {
-    // Two-entry schedule: green after morning entry before noon IST; after noon IST requires both M & E
-    milkUpdated = isMorningNow
-      ? morningComplete
-      : morningComplete && eveningComplete;
+    // Morning and evening slots are independent in IST:
+    // 00:00–11:59 IST depends only on morning; 12:00–23:59 IST depends only on evening
+    milkUpdated = isMorningNow ? morningComplete : eveningComplete;
   } else if (requiresMorning) {
-    // One-entry (morning only): green for the rest of the day once morning entry is completed
-    milkUpdated = morningComplete;
+    // Morning only: RED at midnight until saved; evening slot is GREEN (not expected)
+    milkUpdated = isMorningNow ? morningComplete : true;
   } else if (requiresEvening) {
-    // One-entry (evening only): green for the rest of the day once evening entry is completed
-    milkUpdated = eveningComplete;
+    // Evening only: morning slot is GREEN (not expected); RED at 12:00 PM IST until saved
+    milkUpdated = isMorningNow ? true : eveningComplete;
   } else {
     // No explicit shift configured: green if any entry exists today
     milkUpdated = rec.anyEntry;
@@ -132,8 +131,8 @@ export class EntryService {
       const numericFat = Number(data.fat) || 0;
       const numericSnf = Number(data.snf) || 0;
 
-      if (!Number.isFinite(numericWeight) || numericWeight <= 0) {
-        return { status: 400, message: "Quantity/weight must be greater than 0." };
+      if (!Number.isFinite(numericWeight) || numericWeight < 0) {
+        return { status: 400, message: "Quantity/weight must be a valid non-negative number." };
       }
       if (!Number.isFinite(numericRate) || numericRate < 0) {
         return { status: 400, message: "Invalid milk rate." };

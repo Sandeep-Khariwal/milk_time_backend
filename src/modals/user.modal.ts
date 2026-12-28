@@ -7,6 +7,7 @@ export interface DistributorPermissions {
   editMilkEntry: boolean;
   viewStocks: boolean;
   manageStocks: boolean;
+  createUsers: boolean;
 }
 
 interface UserModel {
@@ -45,6 +46,10 @@ interface UserModel {
     snfAmount: boolean;
     morningTimeMilk: boolean;
     eveningTimeMilk: boolean;
+  };
+  dailyMilkWeight?: {
+    cow?: number;
+    buffalo?: number;
   };
   milkEntry?: string[];
   history?: string[];
@@ -126,6 +131,7 @@ const userSchema = new Schema<UserModel>(
         editMilkEntry: { type: Boolean, default: false },
         viewStocks: { type: Boolean, default: false },
         manageStocks: { type: Boolean, default: false },
+        createUsers: { type: Boolean, default: false },
       },
       default: () => ({
         addMilkEntry: false,
@@ -134,6 +140,7 @@ const userSchema = new Schema<UserModel>(
         editMilkEntry: false,
         viewStocks: false,
         manageStocks: false,
+        createUsers: false,
       }),
     },
     userType: {
@@ -211,6 +218,19 @@ const userSchema = new Schema<UserModel>(
           default: false,
         },
       },
+    },
+    dailyMilkWeight: {
+      type: {
+        cow: {
+          type: Number,
+          default: 0,
+        },
+        buffalo: {
+          type: Number,
+          default: 0,
+        },
+      },
+      default: () => ({ cow: 0, buffalo: 0 }),
     },
     milkEntry: {
       type: [String],

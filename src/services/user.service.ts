@@ -22,6 +22,59 @@ const stripPassword = (userDoc: any) => {
   return obj;
 };
 
+export const validateAndNormalizeDailyMilkWeight = (
+  raw: any,
+): {
+  valid: boolean;
+  value?: { cow?: number; buffalo?: number };
+  status?: number;
+  message?: string;
+} => {
+  if (raw === undefined) {
+    return { valid: true, value: undefined };
+  }
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) {
+    return {
+      valid: false,
+      status: 400,
+      message: "Daily milk weight must be an object with optional cow and buffalo quantities.",
+    };
+  }
+
+  const normalized: { cow?: number; buffalo?: number } = {};
+
+  for (const key of ["cow", "buffalo"] as const) {
+    if (!Object.prototype.hasOwnProperty.call(raw, key)) {
+      continue;
+    }
+    const val = raw[key];
+    if (val === undefined || val === null) {
+      continue;
+    }
+    if (typeof val === "string" && val.trim() === "") {
+      continue;
+    }
+    if (typeof val !== "number" && typeof val !== "string") {
+      return {
+        valid: false,
+        status: 400,
+        message: `Daily ${key} milk weight must be a valid non-negative number.`,
+      };
+    }
+    const num = Number(val);
+    if (!Number.isFinite(num) || num < 0) {
+      return {
+        valid: false,
+        status: 400,
+        message: `Daily ${key} milk weight must be a finite number greater than or equal to 0.`,
+      };
+    }
+    normalized[key] = num;
+  }
+
+  return { valid: true, value: normalized };
+};
+
 export class UserService {
   public async createUser(data: {
     name: string;
@@ -49,8 +102,17 @@ export class UserService {
       morningTimeMilk: boolean;
       eveningTimeMilk: boolean;
     };
+    dailyMilkWeight?: {
+      cow?: number;
+      buffalo?: number;
+    };
   }) {
     try {
+      const dailyWeightCheck = validateAndNormalizeDailyMilkWeight(data.dailyMilkWeight);
+      if (!dailyWeightCheck.valid) {
+        return { status: dailyWeightCheck.status, message: dailyWeightCheck.message };
+      }
+
       const isUserPresent = await User.findOne({
         phoneNumber: data.phoneNumber,
       });
@@ -80,6 +142,10 @@ export class UserService {
         user.cowRate = data.cowRate;
         user.cowMilk = data.cowMilk;
       }
+      user.dailyMilkWeight = {
+        cow: dailyWeightCheck.value?.cow ?? 0,
+        buffalo: dailyWeightCheck.value?.buffalo ?? 0,
+      };
       const saltRounds = 10;
       const hashedPassword = await bcrypt.hash(data.password, saltRounds);
 
@@ -315,14 +381,32 @@ export class UserService {
         morningTimeMilk: boolean;
         eveningTimeMilk: boolean;
       };
+      dailyMilkWeight?: {
+        cow?: number;
+        buffalo?: number;
+      };
     },
   ) {
     try {
+      const dailyWeightCheck = validateAndNormalizeDailyMilkWeight(data.dailyMilkWeight);
+      if (!dailyWeightCheck.valid) {
+        return { status: dailyWeightCheck.status, message: dailyWeightCheck.message };
+      }
+
       const updateData: any = {
         ...data,
         buffaloRate: data.buffaloRate,
         cowRate: data.cowRate,
       };
+      delete updateData.dailyMilkWeight;
+      if (dailyWeightCheck.value) {
+        if (dailyWeightCheck.value.cow !== undefined) {
+          updateData["dailyMilkWeight.cow"] = dailyWeightCheck.value.cow;
+        }
+        if (dailyWeightCheck.value.buffalo !== undefined) {
+          updateData["dailyMilkWeight.buffalo"] = dailyWeightCheck.value.buffalo;
+        }
+      }
       // Only update password (and invalidate existing JWTs via tokenVersion) when a non-empty password is supplied
       const hasNewPassword =
         typeof data.password === "string" && data.password.trim().length > 0;
@@ -496,7 +580,8 @@ export class UserService {
         "buffaloMilk",
         "hisabCycleDays",
         "earnings",
-        "isActive"
+        "isActive",
+        "dailyMilkWeight"
       ]);
 
       if (!users && users.length) {
@@ -537,6 +622,7 @@ export class UserService {
         "hisabCycleDays",
         "earnings",
         "isActive",
+        "dailyMilkWeight",
       ]);
 
       if (!users && users.length) {
