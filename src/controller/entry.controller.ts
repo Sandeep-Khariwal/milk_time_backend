@@ -469,3 +469,201 @@ export const GetTodayAllEntries = async (req: Request, res: Response) => {
     });
   }
 };
+
+const MAX_PREFILL_USER_IDS = 500;
+
+/**
+ * POST /api/v1/entry/latest-prefill
+ * Efficient single-aggregation endpoint returning each user's most recent previous
+ * milk entry strictly before `beforeDate` (respecting firm isolation, userType,
+ * entryType, and cow/buffalo selection).
+ * Never copies _id, amount, or firm.
+ */
+export const GetLatestEntriesForPrefill = async (req: clientRequest, res: Response) => {
+  try {
+    const trustedFirmId = String(req.user?.firmId || "");
+    if (!trustedFirmId) {
+      res.status(403).json({
+        success: false,
+        status: 403,
+        message: "Forbidden: Unable to determine authorized firm.",
+        data: null,
+      });
+      return;
+    }
+
+    const rawUserIds = req.body?.userIds;
+    const rawUserType = req.body?.userType;
+    const rawEntryType = req.body?.entryType === "sale" ? "sale" : "purchase";
+    const rawBeforeDate = req.body?.beforeDate;
+
+    if (!Array.isArray(rawUserIds) || rawUserIds.length === 0) {
+      res.status(200).json({
+        success: true,
+        status: 200,
+        data: { prefill: {} },
+      });
+      return;
+    }
+
+    if (rawUserIds.length > MAX_PREFILL_USER_IDS) {
+      res.status(400).json({
+        success: false,
+        status: 400,
+        message: `Too many userIds (max ${MAX_PREFILL_USER_IDS}).`,
+        data: null,
+      });
+      return;
+    }
+
+    if (rawUserType !== "farmer" && rawUserType !== "customer") {
+      res.status(400).json({
+        success: false,
+        status: 400,
+        message: "Invalid userType. Must be 'farmer' or 'customer'.",
+        data: null,
+      });
+      return;
+    }
+
+    const cleanedIds = [
+      ...new Set(
+        rawUserIds
+          .map((id: any) => (typeof id === "string" ? id.trim() : ""))
+          .filter(Boolean),
+      ),
+    ];
+
+    if (cleanedIds.length === 0) {
+      res.status(200).json({
+        success: true,
+        status: 200,
+        data: { prefill: {} },
+      });
+      return;
+    }
+
+    // Strict firm & userType validation — never leak cross-firm or mixed-role records
+    const validUsers = await User.find({
+      _id: { $in: cleanedIds },
+      firmId: trustedFirmId,
+      userType: rawUserType,
+      isDeleted: false,
+    })
+      .select(["_id"])
+      .lean();
+
+    const validUserIds = validUsers.map((u: any) => String(u._id));
+    if (validUserIds.length === 0) {
+      res.status(200).json({
+        success: true,
+        status: 200,
+        data: { prefill: {} },
+      });
+      return;
+    }
+
+    const matchStage: Record<string, any> = {
+      firm: trustedFirmId,
+      customer: { $in: validUserIds },
+    };
+
+    if (rawEntryType === "sale") {
+      matchStage.entryType = "sale";
+    } else {
+      // Legacy purchase entries may omit entryType
+      matchStage.$or = [
+        { entryType: "purchase" },
+        { entryType: { $exists: false } },
+        { entryType: null },
+      ];
+    }
+
+    if (typeof rawBeforeDate === "string" && rawBeforeDate.trim() !== "") {
+      const cutoff = new Date(rawBeforeDate);
+      if (Number.isNaN(cutoff.getTime())) {
+        res.status(400).json({
+          success: false,
+          status: 400,
+          message: "Invalid beforeDate format.",
+          data: null,
+        });
+        return;
+      }
+      matchStage.date = { $lt: cutoff };
+    }
+
+    const aggregated = await Entry.aggregate([
+      { $match: matchStage },
+      { $sort: { date: -1, createdAt: -1 } },
+      {
+        $group: {
+          _id: {
+            customer: "$customer",
+            isBuffalo: { $ifNull: ["$isBuffalo", false] },
+          },
+          weight: { $first: "$weight" },
+          fat: { $first: "$fat" },
+          snf: { $first: "$snf" },
+          rate: { $first: "$rate" },
+          isBuffalo: { $first: { $ifNull: ["$isBuffalo", false] } },
+          entryType: { $first: { $ifNull: ["$entryType", "purchase"] } },
+          date: { $first: "$date" },
+        },
+      },
+    ]);
+
+    const prefill: Record<
+      string,
+      { latest: any | null; cow: any | null; buffalo: any | null }
+    > = {};
+
+    for (const row of aggregated) {
+      const userId = String(row._id?.customer || "");
+      if (!userId) continue;
+
+      const snapshot = {
+        weight: row.weight ?? "",
+        fat: row.fat ?? "",
+        snf: row.snf ?? "",
+        rate: row.rate ?? "",
+        isBuffalo: Boolean(row.isBuffalo),
+        entryType: row.entryType === "sale" ? "sale" : "purchase",
+        date: row.date || null,
+      };
+
+      if (!prefill[userId]) {
+        prefill[userId] = { latest: null, cow: null, buffalo: null };
+      }
+
+      if (snapshot.isBuffalo) {
+        prefill[userId].buffalo = snapshot;
+      } else {
+        prefill[userId].cow = snapshot;
+      }
+
+      const currentLatest = prefill[userId].latest;
+      if (
+        !currentLatest ||
+        (snapshot.date &&
+          (!currentLatest.date ||
+            new Date(snapshot.date).getTime() > new Date(currentLatest.date).getTime()))
+      ) {
+        prefill[userId].latest = snapshot;
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      status: 200,
+      data: { prefill },
+    });
+  } catch (error: any) {
+    res.status(500).json({
+      success: false,
+      status: 500,
+      message: error?.message || "Unable to fetch latest entries for prefill.",
+      data: null,
+    });
+  }
+};

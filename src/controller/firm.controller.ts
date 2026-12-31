@@ -5,14 +5,68 @@ import { clientRequest } from "../middleware/jwtToken";
 
 export const CreateFirm = async (req: Request, res: Response) => {
   const data = req.body;
+  const trimmedState =
+    typeof data.state === "string" ? data.state.trim() : "";
+  const trimmedCity =
+    typeof data.city === "string" ? data.city.trim() : "";
   const trimmedAddress =
     typeof data.address === "string" ? data.address.trim() : "";
+
+  if (!trimmedState) {
+    res.status(400).json({
+      success: false,
+      status: 400,
+      message: "State is required.",
+      data: null,
+    });
+    return;
+  }
+
+  if (trimmedState.length > 100) {
+    res.status(400).json({
+      success: false,
+      status: 400,
+      message: "State must be 100 characters or fewer.",
+      data: null,
+    });
+    return;
+  }
+
+  if (!trimmedCity) {
+    res.status(400).json({
+      success: false,
+      status: 400,
+      message: "City is required.",
+      data: null,
+    });
+    return;
+  }
+
+  if (trimmedCity.length > 100) {
+    res.status(400).json({
+      success: false,
+      status: 400,
+      message: "City must be 100 characters or fewer.",
+      data: null,
+    });
+    return;
+  }
 
   if (!trimmedAddress) {
     res.status(400).json({
       success: false,
       status: 400,
-      message: "Address is required.",
+      message: "Full address is required.",
+      data: null,
+    });
+    return;
+  }
+
+  if (trimmedAddress.length > 500) {
+    res.status(400).json({
+      success: false,
+      status: 400,
+      message: "Full address must be 500 characters or fewer.",
       data: null,
     });
     return;
@@ -28,6 +82,8 @@ export const CreateFirm = async (req: Request, res: Response) => {
     const token = adminResp["token"];
     const firmResp: any = await firmService.createFirm({
       name: data.firmName,
+      state: trimmedState,
+      city: trimmedCity,
       address: trimmedAddress,
       admin: admin._id,
     });

@@ -12,19 +12,34 @@ import Bookkeeping from "../modals/bookkeeping.model";
 export class FirmService {
   public async createFirm(data: {
     name: string;
+    state: string;
+    city: string;
     address: string;
     admin: string;
   }) {
     try {
+      const trimmedState =
+        typeof data.state === "string" ? data.state.trim() : "";
+      const trimmedCity =
+        typeof data.city === "string" ? data.city.trim() : "";
       const trimmedAddress =
         typeof data.address === "string" ? data.address.trim() : "";
-      if (!trimmedAddress) {
-        return { status: 400, message: "Address is required." };
+
+      if (!trimmedState || trimmedState.length > 100) {
+        return { status: 400, message: "Valid state is required (max 100 characters)." };
+      }
+      if (!trimmedCity || trimmedCity.length > 100) {
+        return { status: 400, message: "Valid city is required (max 100 characters)." };
+      }
+      if (!trimmedAddress || trimmedAddress.length > 500) {
+        return { status: 400, message: "Valid full address is required (max 500 characters)." };
       }
 
       const firm = new Firm();
       firm._id = `FIRM-${randomUUID()}`;
       firm.name = data.name;
+      firm.state = trimmedState;
+      firm.city = trimmedCity;
       firm.address = trimmedAddress;
       firm.admin = data.admin;
 

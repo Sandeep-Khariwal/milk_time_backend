@@ -2,6 +2,7 @@ import express from "express";
 import {
   CreateBulkEntries,
   CreateEntry,
+  GetLatestEntriesForPrefill,
   GetTodayAllEntries,
   GetUserEntries,
 } from "../controller/entry.controller";
@@ -25,6 +26,13 @@ entryRouter.post(
   requireRole(UserType.ADMIN, UserType.DISTRIBUTER),
   requireDistributorPermission("addMilkEntry"),
   CreateBulkEntries,
+);
+entryRouter.post(
+  "/latest-prefill",
+  authenticateToken,
+  requireRole(UserType.ADMIN, UserType.DISTRIBUTER),
+  requireDistributorPermission("addMilkEntry"),
+  GetLatestEntriesForPrefill,
 );
 entryRouter.get("/:id", GetUserEntries);
 entryRouter.get("/all/:id", GetTodayAllEntries);

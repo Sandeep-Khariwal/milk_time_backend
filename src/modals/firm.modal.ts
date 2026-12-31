@@ -3,6 +3,8 @@ import { model, Schema } from "mongoose";
 interface FirmModel {
   _id: string;
   name: string;
+  state?: string;
+  city?: string;
   address: string;
   phoneNumber: string;
   admin: string;
@@ -24,10 +26,21 @@ const firmSchema = new Schema<FirmModel>(
       type: String,
       default: "",
     },
+    state: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+    },
+    city: {
+      type: String,
+      trim: true,
+      maxlength: 100,
+    },
     address: {
       type: String,
       required: true,
       trim: true,
+      maxlength: 500,
     },
     phoneNumber: {
       type: String,
