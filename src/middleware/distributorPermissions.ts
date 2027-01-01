@@ -14,6 +14,7 @@ export const DISTRIBUTOR_PERMISSION_KEYS: DistributorPermissionKey[] = [
   "viewStocks",
   "manageStocks",
   "createUsers",
+  "editRates",
 ];
 
 export const DEFAULT_DISTRIBUTOR_PERMISSIONS: DistributorPermissions = {
@@ -24,6 +25,7 @@ export const DEFAULT_DISTRIBUTOR_PERMISSIONS: DistributorPermissions = {
   viewStocks: false,
   manageStocks: false,
   createUsers: false,
+  editRates: false,
 };
 
 /**
@@ -46,6 +48,7 @@ export const normalizeDistributorPermissions = (
     viewStocks,
     manageStocks,
     createUsers: safe.createUsers === true,
+    editRates: safe.editRates === true,
   };
 };
 
@@ -63,8 +66,8 @@ export const validateDistributorPermissionsPayload = (
   const candidate = body.permissions && typeof body.permissions === "object" ? body.permissions : body;
 
   for (const key of DISTRIBUTOR_PERMISSION_KEYS) {
-    if (key === "createUsers" && candidate[key] === undefined) {
-      continue; // Backward compatibility: missing createUsers fails closed to false
+    if ((key === "createUsers" || key === "editRates") && candidate[key] === undefined) {
+      continue; // Backward compatibility: missing createUsers/editRates fails closed to false
     }
     if (typeof candidate[key] !== "boolean") {
       return {
@@ -419,13 +422,6 @@ export const requireCreateUserPermission = async (
       }
 
       if (trusted.userType === UserType.DISTRIBUTER) {
-        if (!trusted.permissions.createUsers) {
-          sendForbidden(
-            res,
-            "Forbidden: You do not have permission to manage farmer or customer accounts.",
-          );
-          return;
-        }
         if (
           targetUser.userType !== UserType.FARMER &&
           targetUser.userType !== UserType.CUSTOMER
@@ -436,11 +432,65 @@ export const requireCreateUserPermission = async (
           );
           return;
         }
-        // Prevent privilege escalation / permission tampering
-        delete req.body.permissions;
-        delete req.body.isSuperAdmin;
-        delete req.body.userType;
-        req.body.firmId = trusted.firmId;
+
+        if (trusted.permissions.createUsers) {
+          // Prevent privilege escalation / permission tampering
+          delete req.body.permissions;
+          delete req.body.isSuperAdmin;
+          delete req.body.userType;
+          req.body.firmId = trusted.firmId;
+        } else if (trusted.permissions.editRates) {
+          // Strict rate-only enforcement: reject unrelated profile fields
+          const allowedKeys = new Set(["_id", "cowRate", "buffaloRate", "firmId", "firm"]);
+          const suppliedKeys = Object.keys(req.body || {}).filter(
+            (k) => req.body[k] !== undefined,
+          );
+          const disallowedKeys = suppliedKeys.filter((k) => !allowedKeys.has(k));
+          if (disallowedKeys.length > 0) {
+            sendForbidden(
+              res,
+              "Forbidden: Your rate-edit permission only allows updating cowRate and buffaloRate.",
+            );
+            return;
+          }
+          const sanitized: Record<string, any> = {
+            _id: req.body._id,
+            firmId: trusted.firmId,
+          };
+          if (req.body.cowRate !== undefined) {
+            const cowRate = Number(req.body.cowRate);
+            if (!Number.isFinite(cowRate) || cowRate < 0) {
+              res.status(400).json({
+                success: false,
+                status: 400,
+                message: "cowRate must be a valid non-negative number.",
+                data: null,
+              });
+              return;
+            }
+            sanitized.cowRate = cowRate;
+          }
+          if (req.body.buffaloRate !== undefined) {
+            const buffaloRate = Number(req.body.buffaloRate);
+            if (!Number.isFinite(buffaloRate) || buffaloRate < 0) {
+              res.status(400).json({
+                success: false,
+                status: 400,
+                message: "buffaloRate must be a valid non-negative number.",
+                data: null,
+              });
+              return;
+            }
+            sanitized.buffaloRate = buffaloRate;
+          }
+          req.body = sanitized;
+        } else {
+          sendForbidden(
+            res,
+            "Forbidden: You do not have permission to manage farmer or customer accounts.",
+          );
+          return;
+        }
       }
 
       next();

@@ -8,6 +8,7 @@ export interface DistributorPermissions {
   viewStocks: boolean;
   manageStocks: boolean;
   createUsers: boolean;
+  editRates: boolean;
 }
 
 interface UserModel {
@@ -132,6 +133,7 @@ const userSchema = new Schema<UserModel>(
         viewStocks: { type: Boolean, default: false },
         manageStocks: { type: Boolean, default: false },
         createUsers: { type: Boolean, default: false },
+        editRates: { type: Boolean, default: false },
       },
       default: () => ({
         addMilkEntry: false,
@@ -141,6 +143,7 @@ const userSchema = new Schema<UserModel>(
         viewStocks: false,
         manageStocks: false,
         createUsers: false,
+        editRates: false,
       }),
     },
     userType: {
