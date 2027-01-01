@@ -32,6 +32,16 @@ jobs:
 
             echo "Starting Milk Bill Backend Deployment"
 
+            # Load Node.js from NVM
+            export NVM_DIR="/root/.nvm"
+            export PATH="$NVM_DIR/versions/node/v22.22.0/bin:$PATH"
+
+            echo "Node version:"
+            node -v
+
+            echo "NPM version:"
+            npm -v
+
             cd /var/www/milk_time_backend
 
             echo "Pulling latest code..."
